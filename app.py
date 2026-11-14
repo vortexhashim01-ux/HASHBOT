@@ -237,11 +237,8 @@ def main() -> None:
         "Chat with your assistant. Tasks, calendar and email tools switch on automatically "
         "when Google is configured."
     )
-    if ctx.repos.messages.list_for(conversation_id):
-        st.title("HASHBOT")
-        st.caption(caption)
-    else:
-        ui.hero(caption)
+    st.title("HASHBOT")
+    st.caption(caption)
     if not ctx.has_llm_key():
         ui.llm_missing_banner(settings.llm_provider)
         return

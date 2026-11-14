@@ -30,6 +30,9 @@ def settings_factory(tmp_path: Path):
             "anthropic_api_key": "test-key",
             "timezone": "Asia/Kolkata",
             "db_path": str(tmp_path / "test.db"),
+            # Never let a test touch the real Google login that sits next to app.py.
+            "google_credentials_file": str(tmp_path / "no-credentials.json"),
+            "google_token_file": str(tmp_path / "no-token.json"),
         }
         base.update(kwargs)
         env = EnvSettings(_env_file=None, **base)

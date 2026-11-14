@@ -31,3 +31,15 @@ def test_icon_is_square() -> None:
     image = Image.open(ui.ICON)
     assert image.width == image.height
     assert image.width >= 128
+
+
+def test_edges_have_no_white_fringe() -> None:
+    """Cutting white out naively leaves a pale halo that shows on dark backgrounds."""
+    for path in (ui.LOGO, ui.ICON):
+        image = Image.open(path).convert("RGBA")
+        pixels = image.load()
+        for y in range(image.height):
+            for x in range(image.width):
+                red, green, blue, alpha = pixels[x, y]
+                if 40 < alpha < 255:
+                    assert min(red, green, blue) < 210, f"pale fringe at {(x, y)} in {path.name}"

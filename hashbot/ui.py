@@ -15,34 +15,32 @@ ICON = PROJECT_ROOT / "assets" / "hashbot_icon.png"
 
 
 def setup_page(title: str, icon: str | None = None) -> None:
-    """Page title plus the favicon: the HASHBOT mark on every page."""
-    if icon is None:
-        icon = str(ICON) if ICON.exists() else "\U0001f916"
-    st.set_page_config(page_title=f"{title} - HASHBOT", page_icon=icon, layout="wide")
+    """Page title, the shared HASHBOT tab icon, and the corner wordmark."""
+    page_icon = str(ICON) if ICON.exists() else (icon or "\U0001f916")
+    st.set_page_config(page_title=f"{title} - HASHBOT", page_icon=page_icon, layout="wide")
+    apply_logo()
 
 
-def hero(caption: str) -> None:
-    """Logo + title for an empty conversation (first-run look)."""
-    if LOGO.exists():
-        try:
-            _, middle, _ = st.columns([1, 1.5, 1])
-            with middle:
-                st.image(str(LOGO), width="stretch")
-        except Exception:  # noqa: BLE001 - a broken image must not break the app
-            pass
-    st.title("HASHBOT")
-    st.caption(caption)
+def apply_logo() -> None:
+    """Put the wordmark in the top-left corner, the way a real site does.
+
+    Streamlit renders it at the top of the sidebar while the sidebar is open and in
+    the app header once the sidebar is collapsed, so the brand never disappears.
+    """
+    if not LOGO.exists():
+        return
+    try:
+        st.logo(
+            str(LOGO),
+            size="large",
+            icon_image=str(ICON) if ICON.exists() else None,
+        )
+    except Exception:  # noqa: BLE001 - a missing logo must never break a page
+        return
 
 
 def sidebar_brand() -> None:
     with st.sidebar:
-        if LOGO.exists():
-            try:
-                st.image(str(LOGO), width=220)
-            except Exception:  # noqa: BLE001 - a broken image must not break the app
-                st.markdown("### HASHBOT")
-        else:
-            st.markdown("### HASHBOT")
         st.caption("Your local assistant. Nothing leaves this machine except LLM requests.")
 
 
