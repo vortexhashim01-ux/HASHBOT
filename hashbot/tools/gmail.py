@@ -11,6 +11,7 @@ send is aborted, so what the user approved is exactly what is sent.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from hashbot.core.email_utils import (
@@ -43,9 +44,94 @@ def _validated(value: object, field: str) -> list[str]:
 
 def _subject(value: object) -> str:
     try:
-        return validate_header_value(require_text(value, "subject"), field="subject")
+        subject = validate_header_value(require_text(value, "subject"), field="subject")
     except EmailValidationError as exc:
         raise ToolError(str(exc)) from exc
+    if subject.strip(" .!?…").lower() in _PLACEHOLDER_SUBJECTS:
+        raise ToolError(
+            f"'{subject}' is not a subject line. Write a few words that name the topic, "
+            "e.g. 'Congrats on the new job', then call the tool again."
+        )
+    return subject
+
+
+# The model is told to compose the email, but it sometimes copies the request
+# into "body" ("message", "send a message to Ravi"). Sending that would be worse
+# than failing, so the tool refuses placeholders and gives the model one more
+# turn with a specific instruction to write the real text.
+_PLACEHOLDER_BODIES = {
+    "message",
+    "messages",
+    "email",
+    "mail",
+    "draft",
+    "body",
+    "text",
+    "note",
+    "content",
+    "hi",
+    "hello",
+    "hey",
+    "test",
+    "testing",
+    "todo",
+    "tbd",
+    "n/a",
+    "na",
+    "none",
+    "nothing",
+    "as discussed",
+    "see attached",
+    "see below",
+    "please see below",
+    "your message here",
+    "write something",
+    "sample text",
+}
+
+_PLACEHOLDER_SUBJECTS = {
+    "message",
+    "email",
+    "mail",
+    "hi",
+    "hello",
+    "test",
+    "testing",
+    "untitled",
+    "no subject",
+    "subject",
+    "new message",
+    "draft",
+    "note",
+}
+
+# "send a message to X", "write an email saying ..." - an instruction, not a message.
+_WRITE_INSTRUCTION = re.compile(
+    r"^(?:please\s+)?(?:send|write|draft|compose|shoot|drop)\s+(?:a|an|the)?\s*"
+    r"(?:message|email|mail|note|text|whatsapp)\b",
+    re.IGNORECASE,
+)
+
+
+def _ready_body(value: object) -> str:
+    """Return the body only if it looks like real email text, not an instruction."""
+    body = str(value or "").strip()
+    if not body:
+        raise ToolError("The email body is empty.")
+    plain = " ".join(body.split()).strip("\"'")
+    key = plain.strip(" .!?…").lower()
+    if key in _PLACEHOLDER_BODIES:
+        raise ToolError(
+            f"'{plain}' is a placeholder, not an email. Write the message the recipient should "
+            "actually read - a greeting, the purpose in a sentence or two, the detail the user "
+            "mentioned, and a sign-off - then call the tool again with that text as body."
+        )
+    if len(plain) <= 60 and _WRITE_INSTRUCTION.match(plain):
+        raise ToolError(
+            f"The body still reads like the instruction ('{plain}'), not the message. Rewrite it "
+            "as the email itself, in the user's voice, and call the tool again."
+        )
+    return body
 
 
 def _new_recipient_flags(repos: Repositories, addresses: list[str]) -> list[str]:
@@ -62,11 +148,9 @@ def build_gmail_tools(
         to = _validated(arguments.get("to"), "recipient")
         cc = _validated(arguments.get("cc"), "cc recipient")
         subject = _subject(arguments.get("subject"))
-        body = str(arguments.get("body") or "").strip()
+        body = _ready_body(arguments.get("body"))
         if not to:
             raise ToolError("A draft needs at least one recipient.")
-        if not body:
-            raise ToolError("The email body is empty.")
         draft_id = gmail.create_draft(to=to, cc=cc, subject=subject, body=body)
         return ToolResult.success(
             f"Created a Gmail DRAFT (nothing was sent). Draft ID: {draft_id}. "
@@ -110,11 +194,9 @@ def build_gmail_tools(
         to = _validated(arguments.get("to"), "recipient")
         cc = _validated(arguments.get("cc"), "cc recipient")
         subject = _subject(arguments.get("subject"))
-        body = str(arguments.get("body") or "").strip()
+        body = _ready_body(arguments.get("body"))
         if not to:
             raise ToolError("An email needs at least one recipient.")
-        if not body:
-            raise ToolError("The email body is empty.")
         unknown = _new_recipient_flags(repos, to + cc)
         preview = (
             "Send this email:\n\n"
@@ -144,7 +226,7 @@ def build_gmail_tools(
             to = _validated(arguments.get("to"), "recipient")
             cc = _validated(arguments.get("cc"), "cc recipient")
             subject = _subject(arguments.get("subject"))
-            body = str(arguments.get("body") or "").strip()
+            body = _ready_body(arguments.get("body"))
             message_id = gmail.send_email(to=to, cc=cc, subject=subject, body=body)
 
         for address in to:
@@ -188,15 +270,39 @@ def build_gmail_tools(
         ToolSpec(
             name="create_draft",
             description=(
-                "Create a Gmail draft. Nothing is sent. Use this to prepare an email for review."
+                "Create a Gmail draft (nothing is sent). You compose the email yourself: write a "
+                "specific subject naming the topic and a complete, ready-to-send body in the "
+                "user's voice. Never copy the user's instruction, or a bare word such as "
+                "'message', into the body."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
-                    "to": {"type": ["string", "array"], "items": {"type": "string"}},
-                    "cc": {"type": ["string", "array"], "items": {"type": "string"}},
-                    "subject": {"type": "string"},
-                    "body": {"type": "string"},
+                    "to": {
+                        "type": ["string", "array"],
+                        "items": {"type": "string"},
+                        "description": "Recipient address(es). Never guess one; ask the user.",
+                    },
+                    "cc": {
+                        "type": ["string", "array"],
+                        "items": {"type": "string"},
+                        "description": "Optional cc address(es).",
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": (
+                            "Specific subject naming the topic, e.g. 'Congrats on the new job'. "
+                            "Not 'Message', 'Hello', or blank."
+                        ),
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": (
+                            "The complete email text the recipient will read: greeting, purpose, "
+                            "the concrete detail the user gave, and a sign-off. Compose this "
+                            "yourself. Never the user's instruction and never a placeholder word."
+                        ),
+                    },
                 },
                 "required": ["to", "subject", "body"],
             },
@@ -207,17 +313,41 @@ def build_gmail_tools(
         ToolSpec(
             name="send_email",
             description=(
-                "Send an email, or send an existing draft by draft_id. Always needs the user's "
-                "approval, and never guess an address."
+                "Send an email, or send an existing draft by draft_id. You compose the subject "
+                "and body yourself (the finished message, never the user's instruction). Always "
+                "needs the user's approval, and never guess an address."
             ),
             input_schema={
                 "type": "object",
                 "properties": {
-                    "draft_id": {"type": "string"},
-                    "to": {"type": ["string", "array"], "items": {"type": "string"}},
-                    "cc": {"type": ["string", "array"], "items": {"type": "string"}},
-                    "subject": {"type": "string"},
-                    "body": {"type": "string"},
+                    "draft_id": {
+                        "type": "string",
+                        "description": "Send an existing draft instead of new content.",
+                    },
+                    "to": {
+                        "type": ["string", "array"],
+                        "items": {"type": "string"},
+                        "description": "Recipient address(es). Never guess one; ask the user.",
+                    },
+                    "cc": {
+                        "type": ["string", "array"],
+                        "items": {"type": "string"},
+                        "description": "Optional cc address(es).",
+                    },
+                    "subject": {
+                        "type": "string",
+                        "description": (
+                            "Specific subject naming the topic. Not 'Message', 'Hello', or blank."
+                        ),
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": (
+                            "The complete email text the recipient will read: greeting, purpose, "
+                            "the concrete detail the user gave, and a sign-off. Compose this "
+                            "yourself. Never the user's instruction and never a placeholder word."
+                        ),
+                    },
                 },
             },
             func=send_email,
