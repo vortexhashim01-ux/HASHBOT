@@ -1,0 +1,14 @@
+# HASHBOT runs on your own machine.
+# Binding to localhost means other devices on your network cannot reach it.
+# If you ever change this to 0.0.0.0, HASHBOT_ACCESS_PASSWORD in .env is
+# mandatory, and you should put HTTPS in front of it.
+
+[server]
+address = "localhost"
+port = 8501
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

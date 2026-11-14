@@ -1,0 +1,27 @@
+# Secrets: never commit these
+.env
+credentials.json
+token.json
+
+# Local database (and its write-ahead log files)
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Streamlit local secrets, if ever used
+.streamlit/secrets.toml
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Secrets stay out of git. The template .env.example is committed on purpose.
+.env
+

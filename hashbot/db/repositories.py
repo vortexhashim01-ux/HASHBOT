@@ -1,0 +1,615 @@
+"""All SQL lives here, one repository per table.
+
+Keeping the SQL in one module makes it easy to see which code can change data
+and keeps the Streamlit pages free of database details.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from typing import Any, Iterable
+
+from hashbot.core.models import (
+    AuditEntry,
+    Conversation,
+    Note,
+    PendingAction,
+    Reminder,
+    StoredMessage,
+)
+from hashbot.core.timeutil import utc_iso
+from hashbot.db.schema import Database
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex
+
+
+def _row_to_conversation(row: sqlite3.Row) -> Conversation:
+    return Conversation(
+        id=row["id"],
+        title=row["title"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        summary=row["summary"],
+        summary_upto=row["summary_upto"],
+    )
+
+
+def _row_to_message(row: sqlite3.Row) -> StoredMessage:
+    blocks = json.loads(row["blocks"]) if row["blocks"] else None
+    return StoredMessage(
+        id=row["id"],
+        conversation_id=row["conversation_id"],
+        role=row["role"],
+        content=row["content"],
+        blocks=blocks,
+        created_at=row["created_at"],
+    )
+
+
+class ConversationRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def create(self, title: str = "New chat") -> Conversation:
+        now = utc_iso()
+        conv = Conversation(
+            id=_new_id(), title=title or "New chat", created_at=now, updated_at=now
+        )
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (conv.id, conv.title, now, now),
+            )
+        return conv
+
+    def list_all(self) -> list[Conversation]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM conversations ORDER BY updated_at DESC, rowid DESC"
+            ).fetchall()
+        return [_row_to_conversation(row) for row in rows]
+
+    def get(self, conversation_id: str) -> Conversation | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
+            ).fetchone()
+        return _row_to_conversation(row) if row else None
+
+    def rename(self, conversation_id: str, title: str) -> None:
+        clean = (title or "").strip() or "Untitled chat"
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+                (clean[:120], utc_iso(), conversation_id),
+            )
+
+    def autotitle(self, conversation_id: str, first_message: str) -> None:
+        """Give a brand-new chat a useful name from its first message."""
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT title FROM conversations WHERE id = ?", (conversation_id,)
+            ).fetchone()
+            if not row or row["title"] not in ("New chat", ""):
+                return
+            text = " ".join((first_message or "").split())
+            title = (text[:57] + "...") if len(text) > 60 else (text or "New chat")
+            conn.execute(
+                "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+                (title, utc_iso(), conversation_id),
+            )
+
+    def touch(self, conversation_id: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (utc_iso(), conversation_id),
+            )
+
+    def delete(self, conversation_id: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+
+    def delete_all(self) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM conversations")
+
+    def set_summary(self, conversation_id: str, summary: str, upto_message_id: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE conversations SET summary = ?, summary_upto = ? WHERE id = ?",
+                (summary, upto_message_id, conversation_id),
+            )
+
+    def summary_upto(self, conversation_id: str) -> str | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT summary_upto FROM conversations WHERE id = ?", (conversation_id,)
+            ).fetchone()
+        return row["summary_upto"] if row else None
+
+
+class MessageRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def add(
+        self,
+        conversation_id: str,
+        role: str,
+        content: str = "",
+        blocks: list[dict[str, Any]] | None = None,
+    ) -> StoredMessage:
+        message = StoredMessage(
+            id=_new_id(),
+            conversation_id=conversation_id,
+            role=role,
+            content=content or "",
+            blocks=blocks,
+            created_at=utc_iso(),
+        )
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO messages (id, conversation_id, role, content, blocks, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    message.id,
+                    conversation_id,
+                    role,
+                    message.content,
+                    json.dumps(blocks) if blocks else None,
+                    message.created_at,
+                ),
+            )
+        return message
+
+    def list_for(self, conversation_id: str) -> list[StoredMessage]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE conversation_id = ? ORDER BY rowid",
+                (conversation_id,),
+            ).fetchall()
+        return [_row_to_message(row) for row in rows]
+
+    def list_after(self, conversation_id: str, after_id: str | None) -> list[StoredMessage]:
+        if not after_id:
+            return self.list_for(conversation_id)
+        with self.db.connect() as conn:
+            anchor = conn.execute(
+                "SELECT rowid FROM messages WHERE id = ? AND conversation_id = ?",
+                (after_id, conversation_id),
+            ).fetchone()
+            if not anchor:
+                return self.list_for(conversation_id)
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE conversation_id = ? AND rowid > ? ORDER BY rowid",
+                (conversation_id, anchor["rowid"]),
+            ).fetchall()
+        return [_row_to_message(row) for row in rows]
+
+    def count(self, conversation_id: str) -> int:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?",
+                (conversation_id,),
+            ).fetchone()
+        return int(row["n"])
+
+    def delete_all(self) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM messages")
+
+
+class SettingsRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def all(self) -> dict[str, str]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def set_many(self, values: dict[str, str]) -> None:
+        now = utc_iso()
+        with self.db.connect() as conn:
+            for key, value in values.items():
+                conn.execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    (key, str(value), now),
+                )
+
+    def delete(self, key: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+
+    def clear(self) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM settings")
+
+
+class AuditRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def add(
+        self,
+        *,
+        tool: str,
+        args_summary: str,
+        result_summary: str,
+        success: bool,
+        conversation_id: str | None = None,
+        duration_ms: int | None = None,
+    ) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO audit_log "
+                "(ts, conversation_id, tool, args_summary, result_summary, success, duration_ms) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    utc_iso(),
+                    conversation_id,
+                    tool,
+                    args_summary[:2000],
+                    result_summary[:2000],
+                    1 if success else 0,
+                    duration_ms,
+                ),
+            )
+
+    def recent(self, limit: int = 200) -> list[AuditEntry]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [
+            AuditEntry(
+                id=row["id"],
+                ts=row["ts"],
+                conversation_id=row["conversation_id"],
+                tool=row["tool"],
+                args_summary=row["args_summary"],
+                result_summary=row["result_summary"],
+                success=bool(row["success"]),
+                duration_ms=row["duration_ms"],
+            )
+            for row in rows
+        ]
+
+    def clear(self) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM audit_log")
+
+
+class PendingRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    @staticmethod
+    def _row(row: sqlite3.Row) -> PendingAction:
+        return PendingAction(
+            id=row["id"],
+            conversation_id=row["conversation_id"],
+            tool=row["tool"],
+            arguments=json.loads(row["arguments"]),
+            preview=row["preview"],
+            risk=row["risk"],
+            status=row["status"],
+            created_at=row["created_at"],
+            expires_at=row["expires_at"],
+            finished_at=row["finished_at"],
+            result_summary=row["result_summary"],
+        )
+
+    def insert(
+        self,
+        *,
+        tool: str,
+        arguments: dict[str, Any],
+        preview: str,
+        risk: str,
+        dedupe_hash: str,
+        conversation_id: str | None,
+        expires_at: str,
+    ) -> tuple[PendingAction, bool]:
+        """Insert a pending action. Returns ``(action, created)``.
+
+        The partial unique index means an identical *active* action can never be
+        queued twice; when that happens we return the existing row instead.
+        """
+        action_id = _new_id()
+        now = utc_iso()
+        with self.db.connect() as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO pending_actions "
+                    "(id, conversation_id, tool, arguments, preview, risk, dedupe_hash, "
+                    " status, created_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                    (
+                        action_id,
+                        conversation_id,
+                        tool,
+                        json.dumps(arguments, default=str),
+                        preview,
+                        risk,
+                        dedupe_hash,
+                        now,
+                        expires_at,
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                existing = conn.execute(
+                    "SELECT * FROM pending_actions WHERE dedupe_hash = ? "
+                    "AND status IN ('pending', 'executing') LIMIT 1",
+                    (dedupe_hash,),
+                ).fetchone()
+                if existing is None:
+                    raise
+                return self._row(existing), False
+            row = conn.execute(
+                "SELECT * FROM pending_actions WHERE id = ?", (action_id,)
+            ).fetchone()
+        return self._row(row), True
+
+    def get(self, action_id: str) -> PendingAction | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pending_actions WHERE id = ?", (action_id,)
+            ).fetchone()
+        return self._row(row) if row else None
+
+    def list(
+        self, *, statuses: Iterable[str] | None = None, conversation_id: str | None = None, limit: int = 200
+    ) -> list[PendingAction]:
+        query = "SELECT * FROM pending_actions"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if statuses:
+            values = list(statuses)
+            clauses.append(f"status IN ({','.join('?' for _ in values)})")
+            params.extend(values)
+        if conversation_id:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        with self.db.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [self._row(row) for row in rows]
+
+    def claim(self, action_id: str) -> bool:
+        """Atomically move pending -> executing.
+
+        This single guarded UPDATE is what makes a double click (or a second
+        browser tab) harmless: only one caller can change the row.
+        """
+        with self.db.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE pending_actions SET status = 'executing', started_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (utc_iso(), action_id),
+            )
+            return cursor.rowcount == 1
+
+    def finish(self, action_id: str, status: str, summary: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE pending_actions SET status = ?, finished_at = ?, result_summary = ? "
+                "WHERE id = ?",
+                (status, utc_iso(), summary[:2000], action_id),
+            )
+
+    def resolve(self, action_id: str, status: str, summary: str) -> bool:
+        """Guarded transition used for reject/expire: only a pending row changes."""
+        with self.db.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE pending_actions SET status = ?, finished_at = ?, result_summary = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (status, utc_iso(), summary[:2000], action_id),
+            )
+            return cursor.rowcount == 1
+
+    def expire_due(self) -> int:
+        with self.db.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE pending_actions SET status = 'expired', finished_at = ? "
+                "WHERE status = 'pending' AND expires_at <= ?",
+                (utc_iso(), utc_iso()),
+            )
+            return cursor.rowcount
+
+
+class RecipientRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def is_known(self, email: str) -> bool:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM known_recipients WHERE email = ?", (email.lower(),)
+            ).fetchone()
+        return row is not None
+
+    def remember(self, email: str) -> None:
+        now = utc_iso()
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO known_recipients (email, first_seen, last_used) VALUES (?, ?, ?) "
+                "ON CONFLICT(email) DO UPDATE SET last_used = excluded.last_used",
+                (email.lower(), now, now),
+            )
+
+    def all(self) -> list[str]:
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT email FROM known_recipients ORDER BY email").fetchall()
+        return [row["email"] for row in rows]
+
+
+class NoteRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def add(self, text: str) -> Note:
+        note = Note(id=_new_id(), text=text.strip(), created_at=utc_iso())
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO notes (id, text, created_at) VALUES (?, ?, ?)",
+                (note.id, note.text, note.created_at),
+            )
+        return note
+
+    def list_all(self, limit: int = 100) -> list[Note]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM notes ORDER BY rowid DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [
+            Note(id=row["id"], text=row["text"], created_at=row["created_at"]) for row in rows
+        ]
+
+    def latest(self, limit: int = 20) -> list[Note]:
+        return list(reversed(self.list_all(limit)))
+
+    def delete(self, note_id: str) -> None:
+        with self.db.connect() as conn:
+            conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+
+
+class ReminderRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def add(self, text: str, remind_at: str, kind: str = "reminder") -> Reminder:
+        reminder = Reminder(
+            id=_new_id(),
+            text=text.strip(),
+            remind_at=remind_at,
+            created_at=utc_iso(),
+            delivered_at=None,
+            kind=kind,
+        )
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO reminders (id, text, remind_at, created_at, kind) VALUES (?, ?, ?, ?, ?)",
+                (reminder.id, reminder.text, reminder.remind_at, reminder.created_at, kind),
+            )
+        return reminder
+
+    def due(self, now_iso: str, *, kind: str | None = None) -> list[Reminder]:
+        query = "SELECT * FROM reminders WHERE delivered_at IS NULL AND remind_at <= ?"
+        params: list[Any] = [now_iso]
+        if kind:
+            query += " AND kind = ?"
+            params.append(kind)
+        query += " ORDER BY remind_at"
+        with self.db.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [self._row(row) for row in rows]
+
+    def list(self, *, include_delivered: bool = False, limit: int = 50) -> list[Reminder]:
+        query = "SELECT * FROM reminders"
+        if not include_delivered:
+            query += " WHERE delivered_at IS NULL"
+        query += " ORDER BY remind_at LIMIT ?"
+        with self.db.connect() as conn:
+            rows = conn.execute(query, (limit,)).fetchall()
+        return [self._row(row) for row in rows]
+
+    def mark_delivered(self, reminder_id: str) -> bool:
+        """Guarded update: a reminder can only be delivered once."""
+        with self.db.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE reminders SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL",
+                (utc_iso(), reminder_id),
+            )
+            return cursor.rowcount == 1
+
+    def exists_on(self, kind: str, day_prefix: str) -> bool:
+        """True when a job of this kind already ran on that local date."""
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM reminders WHERE kind = ? AND substr(remind_at, 1, 10) = ? LIMIT 1",
+                (kind, day_prefix),
+            ).fetchone()
+        return row is not None
+
+    @staticmethod
+    def _row(row: sqlite3.Row) -> Reminder:
+        return Reminder(
+            id=row["id"],
+            text=row["text"],
+            remind_at=row["remind_at"],
+            created_at=row["created_at"],
+            delivered_at=row["delivered_at"],
+            kind=row["kind"],
+        )
+
+
+class UsageRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def count(self, day: str) -> int:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT user_messages FROM usage_daily WHERE day = ?", (day,)
+            ).fetchone()
+        return int(row["user_messages"]) if row else 0
+
+    def increment(self, day: str) -> int:
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO usage_daily (day, user_messages) VALUES (?, 1) "
+                "ON CONFLICT(day) DO UPDATE SET user_messages = user_messages + 1",
+                (day,),
+            )
+            row = conn.execute(
+                "SELECT user_messages FROM usage_daily WHERE day = ?", (day,)
+            ).fetchone()
+        return int(row["user_messages"])
+
+
+class HeartbeatRepo:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def beat(self, status: str = "running", detail: str = "") -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO worker_heartbeat (id, last_beat, status, detail) VALUES (1, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET last_beat = excluded.last_beat, "
+                "status = excluded.status, detail = excluded.detail",
+                (utc_iso(), status, detail),
+            )
+
+    def get(self) -> dict[str, str] | None:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM worker_heartbeat WHERE id = 1").fetchone()
+        if not row:
+            return None
+        return {"last_beat": row["last_beat"], "status": row["status"], "detail": row["detail"] or ""}
+
+
+class Repositories:
+    """Container so callers can pass one object around."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+        self.conversations = ConversationRepo(db)
+        self.messages = MessageRepo(db)
+        self.settings = SettingsRepo(db)
+        self.audit = AuditRepo(db)
+        self.pending = PendingRepo(db)
+        self.recipients = RecipientRepo(db)
+        self.notes = NoteRepo(db)
+        self.reminders = ReminderRepo(db)
+        self.usage = UsageRepo(db)
+        self.heartbeat = HeartbeatRepo(db)

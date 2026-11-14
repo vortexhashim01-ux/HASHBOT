@@ -1,0 +1,143 @@
+﻿"""Tasks page: a read-only view of the Google Sheet, with filters.
+
+Nothing on this page can change the sheet. Editing tasks happens through chat
+(where the approval gate applies), which keeps one clear place where data can
+change.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+
+import streamlit as st
+
+import hashbot.ui as ui
+from hashbot.config.settings import get_settings
+from hashbot.tools.common import is_done
+from hashbot.tools.errors import ToolError
+
+ui.setup_page("Tasks", "âœ…")
+settings = get_settings()
+if not ui.guard_password(settings):
+    st.stop()
+ctx = ui.context()
+ui.sidebar_brand()
+
+st.title("âœ… Tasks")
+st.caption(
+    "This is a read-only view of your Google Sheet. Ask HASHBOT in the chat to add, "
+    "change or delete tasks."
+)
+
+if not ctx.settings.sheets_configured:
+    st.info(
+        "Tasks are not set up yet.\n\n"
+        "1. Save your Google OAuth file as `credentials.json` in this folder.\n"
+        "2. Put your spreadsheet ID in `GOOGLE_SHEET_ID` (or on the Settings page).\n"
+        "3. Open **Environment & APIs** and click **Reconnect Google**."
+    )
+    st.stop()
+
+sheets = ctx.sheets()
+if sheets is None:
+    st.warning(ctx.google_error or "Google Sheets is not available right now.")
+    st.stop()
+
+with st.spinner("Reading the sheet..."):
+    try:
+        rows = sheets.read_tasks(use_cache=False)
+    except ToolError as exc:
+        st.error(exc.message)
+        st.stop()
+
+if not rows:
+    st.info(
+        "The `" + ctx.settings.google_sheet_tab + "` tab has no tasks yet. "
+        "Ask HASHBOT in the chat to add one, or add a row by hand."
+    )
+
+# --------------------------------------------------------------------- filters
+left, mid, right = st.columns([1, 1, 1])
+with left:
+    status_choice = st.selectbox("Status", ["Open", "Done", "All"], index=0)
+with mid:
+    priorities = st.multiselect(
+        "Priority", ["high", "medium", "low"], default=["high", "medium", "low"]
+    )
+with right:
+    due_choice = st.selectbox(
+        "Due date",
+        ["Any", "Overdue", "Today", "Next 7 days", "Next 30 days", "No due date"],
+        index=0,
+    )
+search = st.text_input("Search text", placeholder="Task, description or project...")
+
+today = datetime.now(ctx.settings.tz).date()
+week_ahead = today + timedelta(days=7)
+month_ahead = today + timedelta(days=30)
+
+
+def _keep(row: dict[str, str]) -> bool:
+    done = is_done(row.get("status", ""))
+    if status_choice == "Open" and done:
+        return False
+    if status_choice == "Done" and not done:
+        return False
+    if priorities and row.get("priority", "").lower() not in priorities:
+        return False
+
+    due_text = (row.get("due") or "").strip()
+    try:
+        due = date.fromisoformat(due_text[:10]) if due_text else None
+    except ValueError:
+        due = None
+
+    if due_choice == "Overdue":
+        if due is None or due >= today:
+            return False
+    elif due_choice == "Today":
+        if due != today:
+            return False
+    elif due_choice == "Next 7 days":
+        if due is None or not (today <= due <= week_ahead):
+            return False
+    elif due_choice == "Next 30 days":
+        if due is None or not (today <= due <= month_ahead):
+            return False
+    elif due_choice == "No due date":
+        if due is not None:
+            return False
+
+    if search:
+        needle = search.strip().lower()
+        haystack = " ".join(
+            [row.get("task", ""), row.get("description", ""), row.get("project", "")]
+        ).lower()
+        if needle not in haystack:
+            return False
+    return True
+
+
+filtered = [row for row in rows if _keep(row)]
+filtered.sort(key=lambda row: (row.get("due") or "9999", row.get("priority", "")))
+
+st.divider()
+st.caption(f"Showing {len(filtered)} of {len(rows)} task(s).")
+
+DISPLAY = [
+    ("id", "ID"),
+    ("task", "Task"),
+    ("description", "Description"),
+    ("due", "Due"),
+    ("priority", "Priority"),
+    ("status", "Status"),
+    ("project", "Project"),
+    ("calendar_event_id", "Calendar event"),
+]
+table = [
+    {label: row.get(field, "") for field, label in DISPLAY} for row in filtered
+]
+if table:
+    st.dataframe(table, width="stretch", hide_index=True)
+else:
+    st.info("No tasks match those filters.")

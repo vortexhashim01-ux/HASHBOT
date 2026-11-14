@@ -1,0 +1,74 @@
+﻿"""Activity Log page: every tool call, with secrets scrubbed.
+
+The audit log stores a short argument summary and a short result summary, never
+full secrets. This page is the human-readable view of that table.
+"""
+
+from __future__ import annotations
+
+import streamlit as st
+
+import hashbot.ui as ui
+from hashbot.config.settings import get_settings
+from hashbot.core.timeutil import human_dt, parse_iso
+
+ui.setup_page("Activity Log", "ðŸ“œ")
+settings = get_settings()
+if not ui.guard_password(settings):
+    st.stop()
+ctx = ui.context()
+ui.sidebar_brand()
+
+st.title("ðŸ“œ Activity Log")
+st.caption(
+    "Every tool call is recorded with its arguments summary, result summary, and whether "
+    "it succeeded. Secrets are removed before anything is written."
+)
+
+entries = ctx.repos.audit.recent(limit=500)
+if not entries:
+    st.info("No tool calls yet. Use the chat and this page will fill up.")
+    st.stop()
+
+tools = sorted({entry.tool for entry in entries})
+left, right = st.columns([2, 1])
+with left:
+    chosen = st.multiselect("Filter by tool", tools, default=tools)
+with right:
+    only_failures = st.checkbox("Only failures", value=False)
+
+selected = [
+    entry
+    for entry in entries
+    if entry.tool in chosen and (entry.success or not only_failures)
+]
+
+st.caption(f"Showing {len(selected)} of {len(entries)} entries (newest first).")
+
+table = [
+    {
+        "Time": human_dt(parse_iso(entry.ts), ctx.settings.tz),
+        "Tool": entry.tool,
+        "Arguments": entry.args_summary,
+        "Result": entry.result_summary,
+        "Success": "yes" if entry.success else "no",
+        "Duration (ms)": entry.duration_ms if entry.duration_ms is not None else "",
+    }
+    for entry in selected
+]
+if table:
+    st.dataframe(table, width="stretch", hide_index=True)
+else:
+    st.info("Nothing matches those filters.")
+
+st.divider()
+with st.expander("Data controls"):
+    st.caption(
+        "Clearing the audit log removes the tool-call history only. Conversations, "
+        "approvals, notes and reminders are kept."
+    )
+    confirm = st.checkbox("I want to clear the whole audit log", key="confirm_clear_audit")
+    if st.button("Clear audit log", disabled=not confirm):
+        ctx.repos.audit.clear()
+        st.success("Audit log cleared.")
+        st.rerun()

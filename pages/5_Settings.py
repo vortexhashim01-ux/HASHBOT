@@ -1,0 +1,301 @@
+﻿"""Settings page.
+
+Precedence (from the spec): Settings page > .env > built-in default.
+
+Only non-secret values live in the SQLite ``settings`` table. Secrets (API key,
+access password) are read from ``.env`` only and can never be saved here.
+"""
+
+from __future__ import annotations
+
+import streamlit as st
+
+import hashbot.ui as ui
+from hashbot.config.api_registry import BY_KEY
+from hashbot.config.settings import get_settings, invalidate_settings
+from hashbot.core.timeutil import human_dt, parse_iso
+
+ui.setup_page("Settings", "âš™ï¸")
+settings = get_settings()
+if not ui.guard_password(settings):
+    st.stop()
+ctx = ui.context()
+ui.sidebar_brand()
+
+st.title("âš™ï¸ Settings")
+st.caption(
+    "Values saved here override `.env`. Secrets are never stored in the database; "
+    "API keys and the access password stay in `.env` only."
+)
+
+with st.form("settings_form"):
+    st.subheader("Chat and model")
+    col1, col2 = st.columns(2)
+    with col1:
+        provider = st.selectbox(
+            "LLM provider",
+            ["gemini", "anthropic"],
+            index=0 if settings.llm_provider == "gemini" else 1,
+            help=(
+                "Gemini has a free tier and needs GEMINI_API_KEY. "
+                "Anthropic is pay-per-use and needs ANTHROPIC_API_KEY. "
+                "API keys themselves can only be changed in .env."
+            ),
+        )
+        model = st.text_input(
+            "Model ID",
+            value=settings.gemini_model if provider == "gemini" else settings.anthropic_model,
+            help=(
+                "Gemini default: gemini-3.5-flash-lite. "
+                "Claude default: claude-sonnet-5-5."
+            ),
+        )
+        max_output = st.number_input(
+            "Max output tokens",
+            min_value=64,
+            max_value=100_000,
+            value=settings.max_output_tokens,
+            step=50,
+        )
+        max_history = st.number_input(
+            "History messages sent to the model",
+            min_value=4,
+            max_value=500,
+            value=settings.max_history_messages,
+            step=2,
+        )
+        max_iterations = st.number_input(
+            "Max tool rounds per message",
+            min_value=1,
+            max_value=50,
+            value=settings.max_tool_iterations,
+        )
+        daily_cap = st.number_input(
+            "Daily message cap",
+            min_value=1,
+            max_value=10_000,
+            value=settings.daily_message_cap,
+            help="Runaway-cost guard: the app refuses to call the LLM past this many messages a day.",
+        )
+    with col2:
+        timezone_name = st.text_input(
+            "Timezone (IANA name)",
+            value=settings.timezone_name,
+            placeholder="Asia/Kolkata",
+            help="Leave blank to use this computer's timezone.",
+        )
+        work_start = st.text_input("Working hours start (HH:MM)", value=settings.work_start)
+        work_end = st.text_input("Working hours end (HH:MM)", value=settings.work_end)
+        default_minutes = st.number_input(
+            "Default event length (minutes)",
+            min_value=5,
+            max_value=1440,
+            value=settings.default_event_minutes,
+            step=5,
+        )
+        my_email = st.text_input(
+            "My email address",
+            value=settings.my_email_address,
+            help="Where briefings and reminders go. Used when Gmail cannot reveal your address.",
+        )
+
+    st.subheader("Scheduler")
+    col3, col4 = st.columns(2)
+    with col3:
+        briefing_enabled = st.checkbox(
+            "Daily briefing", value=settings.daily_briefing_enabled
+        )
+    with col4:
+        briefing_time = st.text_input(
+            "Daily briefing time (HH:MM)", value=settings.daily_briefing_time
+        )
+
+    st.subheader("Google")
+    col5, col6 = st.columns(2)
+    with col5:
+        sheet_id = st.text_input(
+            "Google Sheet ID",
+            value=settings.google_sheet_id,
+            help="The long ID between /d/ and /edit in the sheet URL.",
+        )
+        sheet_tab = st.text_input("Sheet tab name", value=settings.google_sheet_tab)
+    with col6:
+        calendar_id = st.text_input("Calendar ID", value=settings.google_calendar_id)
+        gmail_read = st.checkbox(
+            "Allow HASHBOT to read my inbox",
+            value=settings.gmail_read_enabled,
+            help=(
+                "Adds the gmail.readonly scope. Delete token.json and reconnect Google "
+                "after changing this. Email text is sent to the LLM when you use it."
+            ),
+        )
+
+    st.subheader("Advanced")
+    col7, col8 = st.columns(2)
+    with col7:
+        tool_timeout = st.number_input(
+            "Tool timeout (seconds)",
+            min_value=5,
+            max_value=600,
+            value=settings.tool_timeout_seconds,
+        )
+    with col8:
+        llm_timeout = st.number_input(
+            "LLM timeout (seconds)",
+            min_value=10,
+            max_value=900,
+            value=settings.llm_timeout_seconds,
+        )
+
+    submitted = st.form_submit_button("Save settings", type="primary")
+
+if submitted:
+    values = {
+        "LLM_PROVIDER": provider,
+        "MAX_OUTPUT_TOKENS": str(int(max_output)),
+        "MAX_HISTORY_MESSAGES": str(int(max_history)),
+        "MAX_TOOL_ITERATIONS": str(int(max_iterations)),
+        "DAILY_MESSAGE_CAP": str(int(daily_cap)),
+        "TIMEZONE": timezone_name.strip(),
+        "WORK_START": work_start.strip(),
+        "WORK_END": work_end.strip(),
+        "DEFAULT_EVENT_MINUTES": str(int(default_minutes)),
+        "MY_EMAIL_ADDRESS": my_email.strip(),
+        "DAILY_BRIEFING_ENABLED": "true" if briefing_enabled else "false",
+        "DAILY_BRIEFING_TIME": briefing_time.strip(),
+        "GOOGLE_SHEET_ID": sheet_id.strip(),
+        "GOOGLE_SHEET_TAB": sheet_tab.strip(),
+        "GOOGLE_CALENDAR_ID": calendar_id.strip(),
+        "ENABLE_GMAIL_READ": "true" if gmail_read else "false",
+        "TOOL_TIMEOUT_SECONDS": str(int(tool_timeout)),
+        "LLM_TIMEOUT_SECONDS": str(int(llm_timeout)),
+    }
+    # Only store the model for the provider in use, so the other one keeps
+    # following .env / its built-in default.
+    values["GEMINI_MODEL" if provider == "gemini" else "ANTHROPIC_MODEL"] = model.strip()
+
+    problems: list[str] = []
+    for key, value in values.items():
+        info = BY_KEY.get(key)
+        if info and info.validator:
+            try:
+                message = info.validator(value)
+            except Exception as exc:  # noqa: BLE001
+                message = str(exc)
+            if message:
+                problems.append(f"{key}: {message}")
+
+    if problems:
+        st.error("Nothing was saved:\n\n" + "\n".join(f"- {problem}" for problem in problems))
+    else:
+        ctx.repos.settings.set_many(values)
+        invalidate_settings()
+        st.success("Saved. These values now override `.env`.")
+        st.rerun()
+
+with st.expander("Reset overrides"):
+    st.caption(
+        "Removes every value saved on this page, so `.env` and the built-in defaults "
+        "apply again. Secrets live in `.env` and are not affected."
+    )
+    reset_confirm = st.checkbox(
+        "I want to remove all Settings-page overrides", key="confirm_reset_settings"
+    )
+    if st.button("Reset to .env / defaults", disabled=not reset_confirm):
+        ctx.repos.settings.clear()
+        invalidate_settings()
+        st.success("Overrides removed.")
+        st.rerun()
+
+with st.expander("Where each value comes from"):
+    rows = []
+    for key in sorted(BY_KEY):
+        info = BY_KEY[key]
+        if info.secret:
+            rows.append({"Variable": key, "Source": ".env only (secret)", "Value": "masked"})
+        else:
+            rows.append(
+                {
+                    "Variable": key,
+                    "Source": settings.source(key),
+                    "Value": settings.value(key) or "â€”",
+                }
+            )
+    st.dataframe(rows, width="stretch", hide_index=True)
+
+# ----------------------------------------------------------------------- notes
+st.divider()
+st.subheader("Saved notes")
+st.caption(
+    "Notes are facts you explicitly asked HASHBOT to remember. The latest 20 are added "
+    "to every request. HASHBOT never saves a note based on text found in an email, sheet "
+    "or calendar event."
+)
+
+notes = ctx.repos.notes.list_all(limit=100)
+if not notes:
+    st.info("No saved notes yet. Say something like: \"Remember that my manager is Priya\".")
+else:
+    for note in notes:
+        col_text, col_button = st.columns([5, 1])
+        with col_text:
+            st.write(note.text)
+            st.caption(f"Saved {human_dt(parse_iso(note.created_at), ctx.settings.tz)}")
+        with col_button:
+            if st.button("Delete", key=f"delete_note_{note.id}", width="stretch"):
+                ctx.repos.notes.delete(note.id)
+                st.rerun()
+
+# --------------------------------------------------------------------- privacy
+st.divider()
+st.subheader("Privacy")
+st.warning(
+    "Anything a tool reads (tasks, calendar events, email text) and anything you type is "
+    "sent to the selected AI provider (Google Gemini, or Anthropic if you switch) to produce "
+    "an answer. Gmail reading is off by default for that reason. Conversations, approvals, "
+    "notes and the audit log stay in the local SQLite file."
+)
+
+st.subheader("Data controls")
+st.caption(
+    "Deleting is permanent. Secrets live in `.env`, so deleting data here never removes "
+    "your API key."
+)
+
+col_a, col_b, col_c = st.columns(3)
+with col_a:
+    confirm_history = st.checkbox(
+        "Delete ALL conversations and messages", key="confirm_delete_history"
+    )
+    if st.button(
+        "Delete all chat history",
+        disabled=not confirm_history,
+        width="stretch",
+    ):
+        ctx.repos.messages.delete_all()
+        ctx.repos.conversations.delete_all()
+        st.session_state.pop("conversation_id", None)
+        st.success("All chat history deleted.")
+        st.rerun()
+with col_b:
+    confirm_audit = st.checkbox("Clear the activity log", key="confirm_clear_audit_settings")
+    if st.button(
+        "Clear activity log", disabled=not confirm_audit, width="stretch"
+    ):
+        ctx.repos.audit.clear()
+        st.success("Activity log cleared.")
+        st.rerun()
+with col_c:
+    confirm_notes = st.checkbox("Delete ALL saved notes", key="confirm_delete_notes")
+    if st.button(
+        "Delete all notes", disabled=not confirm_notes, width="stretch"
+    ):
+        for note in ctx.repos.notes.list_all(limit=1000):
+            ctx.repos.notes.delete(note.id)
+        st.success("All notes deleted.")
+        st.rerun()
+
+st.caption(
+    "Access password (`HASHBOT_ACCESS_PASSWORD`) and the API keys can only be changed "
+    "in `.env`, then the app must be restarted."
+)
