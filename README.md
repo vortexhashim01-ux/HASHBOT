@@ -1,5 +1,9 @@
 # HASHBOT
 
+<p align="center">
+  <img src="assets/hashbot_logo_transparent.png" alt="HASHBOT" width="420">
+</p>
+
 A local-first personal assistant. It chats like ChatGPT, and it can also work with
 your real tools:
 
@@ -751,6 +755,7 @@ holds if you switch `LLM_PROVIDER=anthropic`.)
 ```
 HASHBOT/
 ├─ app.py                      Chat page (Streamlit entry point)
+├─ assets/                     Logo and favicon (transparent PNGs)
 ├─ pages/                      Tasks, Approvals, Activity Log, Env & APIs, Settings
 ├─ hashbot/
 │  ├─ app_context.py           Wires settings, DB, LLM, lazy Google clients, tools
@@ -789,7 +794,7 @@ HASHBOT/
 │  └─ worker/
 │     ├─ __main__.py           python -m hashbot.worker (APScheduler 3.x)
 │     └─ jobs.py               Briefing, reminders, heartbeat
-├─ tests/                      92 tests: approvals, history, time, slots, secrets, email, settings, Gemini, worker
+├─ tests/                      95 tests: approvals, history, time, slots, secrets, email, settings, Gemini, logo assets, worker
 ├─ .env.example                Commented template (copy to .env)
 ├─ .streamlit/config.toml      localhost-only binding, no telemetry
 ├─ pyproject.toml              ruff and pytest configuration

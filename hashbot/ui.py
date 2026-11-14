@@ -10,18 +10,35 @@ from hashbot.app_context import AppContext
 from hashbot.config.settings import PROJECT_ROOT, Settings, get_settings, invalidate_settings
 from hashbot.core.timeutil import human_dt
 
-LOGO = PROJECT_ROOT / "HASH LOGO.png"
+LOGO = PROJECT_ROOT / "assets" / "hashbot_logo_transparent.png"
+ICON = PROJECT_ROOT / "assets" / "hashbot_icon.png"
 
 
-def setup_page(title: str, icon: str = "\U0001f916") -> None:
+def setup_page(title: str, icon: str | None = None) -> None:
+    """Page title plus the favicon: the HASHBOT mark on every page."""
+    if icon is None:
+        icon = str(ICON) if ICON.exists() else "\U0001f916"
     st.set_page_config(page_title=f"{title} - HASHBOT", page_icon=icon, layout="wide")
+
+
+def hero(caption: str) -> None:
+    """Logo + title for an empty conversation (first-run look)."""
+    if LOGO.exists():
+        try:
+            _, middle, _ = st.columns([1, 1.5, 1])
+            with middle:
+                st.image(str(LOGO), width="stretch")
+        except Exception:  # noqa: BLE001 - a broken image must not break the app
+            pass
+    st.title("HASHBOT")
+    st.caption(caption)
 
 
 def sidebar_brand() -> None:
     with st.sidebar:
         if LOGO.exists():
             try:
-                st.image(str(LOGO), width=120)
+                st.image(str(LOGO), width=220)
             except Exception:  # noqa: BLE001 - a broken image must not break the app
                 st.markdown("### HASHBOT")
         else:
