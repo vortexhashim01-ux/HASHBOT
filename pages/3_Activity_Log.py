@@ -6,6 +6,7 @@ full secrets. This page is the human-readable view of that table.
 
 from __future__ import annotations
 
+import pandas as pd
 import streamlit as st
 
 import hashbot.ui as ui
@@ -52,12 +53,16 @@ table = [
         "Arguments": entry.args_summary,
         "Result": entry.result_summary,
         "Success": "yes" if entry.success else "no",
-        "Duration (ms)": entry.duration_ms if entry.duration_ms is not None else "",
+        "Duration (ms)": entry.duration_ms,
     }
     for entry in selected
 ]
 if table:
-    st.dataframe(table, width="stretch", hide_index=True)
+    # A column with ints and blanks is an object dtype, which pyarrow refuses to
+    # convert and Streamlit reports as a traceback. Int64 keeps it numeric.
+    frame = pd.DataFrame(table)
+    frame["Duration (ms)"] = frame["Duration (ms)"].astype("Int64")
+    st.dataframe(frame, width="stretch", hide_index=True)
 else:
     st.info("Nothing matches those filters.")
 

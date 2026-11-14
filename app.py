@@ -47,40 +47,62 @@ def _sidebar(ctx: ui.AppContext, conversation_id: str) -> None:
         if not ctx.has_llm_key():
             st.error("No API key: chat is disabled.")
 
-        if st.button("New chat", width="stretch", type="primary"):
+        if st.button(
+            "New chat",
+            icon=":material/add:",
+            width="stretch",
+            type="primary",
+        ):
             conversation = ctx.repos.conversations.create()
             st.session_state["conversation_id"] = conversation.id
             st.rerun()
 
-        st.markdown("#### Conversations")
+        # Empty chats are created as a side effect of starting the page; they are
+        # noise in the list, so only chats with messages (plus the open one) show.
         conversations = ctx.repos.conversations.list_all()
-        for conversation in conversations:
-            label = conversation.title or "Untitled chat"
-            if len(label) > 34:
-                label = label[:31] + "..."
-            if st.button(
-                label,
-                key=f"conv_select_{conversation.id}",
-                width="stretch",
-                type="primary" if conversation.id == conversation_id else "secondary",
-            ):
-                st.session_state["conversation_id"] = conversation.id
-                st.rerun()
+        visible = [
+            c
+            for c in conversations
+            if c.id == conversation_id or ctx.repos.messages.count(c.id) > 0
+        ]
+        if visible:
+            st.caption("Conversations")
+            for conversation in visible[:12]:
+                active = conversation.id == conversation_id
+                title = " ".join((conversation.title or "Untitled chat").split())
+                label = title if len(title) <= 30 else title[:29] + "..."
+                if st.button(
+                    label,
+                    key=f"conv_select_{conversation.id}",
+                    width="stretch",
+                    type="primary" if active else "secondary",
+                    help=title,
+                ):
+                    st.session_state["conversation_id"] = conversation.id
+                    st.rerun()
 
-        st.divider()
-        with st.expander("Manage this chat"):
-            current = ctx.repos.conversations.get(conversation_id)
+        current = ctx.repos.conversations.get(conversation_id)
+        with st.popover("Chat options", icon=":material/more_horiz:", width="stretch"):
             new_title = st.text_input(
-                "Title", value=(current.title if current else ""), key="rename_title"
+                "Title",
+                value=(current.title if current else ""),
+                key=f"rename_title_{conversation_id}",
             )
-            if st.button("Rename", width="stretch"):
+            if st.button(
+                "Rename",
+                width="stretch",
+                key=f"rename_button_{conversation_id}",
+            ):
                 ctx.repos.conversations.rename(conversation_id, new_title)
                 st.rerun()
 
-            confirm = st.checkbox("I want to delete this chat", key="confirm_delete")
+            confirm = st.checkbox(
+                "I want to delete this chat", key=f"confirm_delete_{conversation_id}"
+            )
             if st.button(
                 "Delete chat",
                 width="stretch",
+                key=f"delete_button_{conversation_id}",
                 disabled=not confirm,
             ):
                 ctx.repos.conversations.delete(conversation_id)
@@ -95,9 +117,6 @@ def _sidebar(ctx: ui.AppContext, conversation_id: str) -> None:
         st.divider()
         st.caption(f"Model: {settings.llm_model} ({settings.llm_provider})")
         st.caption(f"Timezone: {settings.tz}")
-        if st.button("Reload .env", width="stretch"):
-            ui.reload_settings()
-            st.rerun()
 
 
 def _render_history(ctx: ui.AppContext, conversation_id: str) -> None:
