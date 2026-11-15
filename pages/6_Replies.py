@@ -30,6 +30,7 @@ st.caption(
 
 mode = ctx.settings.auto_reply_mode
 read_on = ctx.settings.gmail_read_enabled
+read_ready = ctx.gmail_read_available
 mode_text = {
     "auto": "answers routine replies by itself; holds risky ones",
     "approve": "holds every reply for your approval",
@@ -41,6 +42,12 @@ if not read_on:
         "Inbox reading is off, so replies cannot be seen. Turn on **Allow HASHBOT to read my "
         "inbox** on the Settings page, then click **Reconnect Google** on Environment & APIs "
         "so the read permission is granted."
+    )
+elif not read_ready:
+    st.warning(
+        "Inbox reading is switched on, but Google has not granted the permission yet. Open "
+        "**Environment & APIs** and click **Reconnect Google** once. Your Gmail sending "
+        "tools keep working in the meantime."
     )
 elif not ctx.settings.auto_reply_enabled:
     st.info(
@@ -58,6 +65,7 @@ else:
 
 auto_today = auto_sent_today(ctx.repos, ctx.settings)
 recent = ctx.repos.replies.recent(100)
+can_check = ctx.settings.auto_reply_enabled and read_ready
 
 left, right = st.columns([2, 1])
 with left:
@@ -65,7 +73,7 @@ with left:
         "Check for replies now",
         type="primary",
         width="stretch",
-        disabled=not ctx.settings.auto_reply_enabled,
+        disabled=not can_check,
         help="Runs the same check the background worker runs every few minutes.",
     )
 with right:

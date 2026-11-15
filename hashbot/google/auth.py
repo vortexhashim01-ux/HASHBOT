@@ -41,6 +41,11 @@ def scopes_for(*, enable_gmail_read: bool) -> list[str]:
     return scopes
 
 
+#: The scopes every Google feature except inbox reading needs. Kept separate so
+#: a missing read permission never disables Calendar or Sheets.
+BASE_SCOPES: tuple[str, ...] = (SHEETS_SCOPE, CALENDAR_SCOPES, GMAIL_COMPOSE_SCOPE)
+
+
 class GoogleAuth:
     def __init__(
         self,
@@ -72,6 +77,38 @@ class GoogleAuth:
             return False, f"{self.credentials_file.name} does not look like an OAuth client file."
         return True, "Google OAuth client file exists and is valid."
 
+    def granted_scopes(self) -> set[str]:
+        """The scopes Google actually granted, read from token.json itself.
+
+        ``Credentials.from_authorized_user_file(path, scopes)`` *replaces* the
+        saved scope list with the one you pass in, so never ask it this
+        question - read the file.
+        """
+        if not self.token_file.exists():
+            return set()
+        try:
+            data = json.loads(self.token_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        return {str(item) for item in (data.get("scopes") or [])}
+
+    def missing_scopes(self) -> list[str]:
+        """Scopes this build needs that the saved login does not have yet."""
+        granted = self.granted_scopes()
+        if not granted:
+            return []  # older token files do not record scopes; cannot judge
+        return [scope for scope in self.scopes if scope not in granted]
+
+    def missing_base_scopes(self) -> list[str]:
+        granted = self.granted_scopes()
+        if not granted:
+            return []
+        return [scope for scope in BASE_SCOPES if scope not in granted]
+
+    def has_read_access(self) -> bool:
+        """True only when inbox reading was asked for *and* actually granted."""
+        return self.enable_gmail_read and GMAIL_READ_SCOPE not in self.missing_scopes()
+
     def token_status(self) -> tuple[bool, str]:
         if not self.token_file.exists():
             return False, "No saved Google login yet. Use 'Reconnect Google' to sign in."
@@ -81,6 +118,16 @@ class GoogleAuth:
             return False, f"token.json cannot be read ({exc}). Delete it and sign in again."
         if not creds.valid and not creds.refresh_token:
             return False, "token.json has no refresh token. Delete it and sign in again."
+        if self.missing_base_scopes():
+            return False, (
+                "The saved Google login is missing a permission this version needs. "
+                "Click 'Reconnect Google' to approve it."
+            )
+        if self.enable_gmail_read and not self.has_read_access():
+            return True, (
+                "Saved Google login found. The inbox-reading permission has not been granted "
+                "yet - click 'Reconnect Google' to turn email replies on."
+            )
         return True, "Saved Google login found."
 
     def is_connected(self) -> bool:
@@ -120,11 +167,10 @@ class GoogleAuth:
                 "Google login is no longer valid. Click 'Reconnect Google' to sign in again."
             )
 
-        granted = set(creds.scopes or [])
-        if granted and not set(self.scopes).issubset(granted):
+        if self.missing_base_scopes():
             raise ReconnectRequiredError(
-                "HASHBOT needs extra Google permissions. Delete token.json and click "
-                "'Reconnect Google' to approve the new scopes."
+                "HASHBOT needs a Google permission this version uses. Click 'Reconnect Google' "
+                "on the Environment & APIs page to approve it."
             )
         return creds
 

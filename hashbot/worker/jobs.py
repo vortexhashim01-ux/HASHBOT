@@ -205,6 +205,11 @@ def check_replies(settings: Settings, repos: Repositories) -> str:
     ctx = AppContext(settings)
     if not ctx.has_llm_key():
         return "no API key, so replies cannot be read"
+    if not ctx.gmail_read_available:
+        return (
+            "The inbox-reading permission has not been granted yet. Click 'Reconnect Google' "
+            "on the Environment & APIs page, then try again."
+        )
     gmail = ctx.gmail()
     if gmail is None:
         return ctx.google_error or "Gmail is not available"

@@ -137,6 +137,21 @@ class AppContext:
             return None
         return self._gmail
 
+    @property
+    def gmail_read_available(self) -> bool:
+        """Inbox reading is switched on *and* the login actually granted it.
+
+        This is deliberately separate from ``gmail()``: sending and drafting work
+        with the compose scope alone, so a missing read permission must not
+        remove the email tools.
+        """
+        if not self.settings.gmail_read_enabled:
+            return False
+        try:
+            return self.google_auth().has_read_access()
+        except Exception:  # noqa: BLE001 - a broken token just means "not yet"
+            return False
+
     # ------------------------------------------------------------------ tools
     def build_registry(self) -> ToolRegistry:
         registry = ToolRegistry()
@@ -165,9 +180,7 @@ class AppContext:
         gmail = self.gmail()
         if gmail is not None:
             registry.register_all(
-                build_gmail_tools(
-                    gmail, self.repos, read_enabled=self.settings.gmail_read_enabled
-                )
+                build_gmail_tools(gmail, self.repos, read_enabled=self.gmail_read_available)
             )
         return registry
 
@@ -178,7 +191,7 @@ class AppContext:
             "sheets": self.settings.sheets_configured,
             "calendar": self.settings.calendar_configured,
             "gmail": self.settings.gmail_configured,
-            "gmail_read": self.settings.gmail_read_enabled,
+            "gmail_read": self.gmail_read_available,
             "google_error": self.google_error,
         }
 
