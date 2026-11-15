@@ -10,6 +10,8 @@ your real tools:
 * **Tasks** in one Google Sheet
 * **Calendar** events and free-slot scheduling
 * **Email** drafts in Gmail, and sending **only after you click Approve**
+* **Replies** to emails it sent: routine ones answered in-thread, risky ones
+  held as approval cards (see [Replies to emails HASHBOT sent](#replies-to-emails-hashbot-sent))
 * **Reminders** and a **daily briefing** from a background worker
 * **Saved notes** you explicitly ask it to remember
 
@@ -18,6 +20,11 @@ risky action by itself.** Sending email, deleting anything, changing calendar
 events, inviting guests, and bulk changes all stop at a code-enforced approval
 gate. You click the button; only then does the code execute the action with the
 exact arguments shown on the card.
+
+The single, narrow exception is the reply handler: if you switch inbox reading
+on, a reply that the **code** classifies as routine and low-risk is answered
+automatically. Every risky category is still held, the model cannot widen that
+allow-list, and the daily cap limits it.
 
 HASHBOT runs on your computer. Secrets stay in `.env`, `credentials.json` and
 `token.json`; conversations, approvals, notes and the audit log stay in a local
@@ -238,6 +245,10 @@ Google has renamed this area; you may see **Google Auth Platform** with
 GOOGLE_CALENDAR_ID=primary
 ENABLE_GMAIL_READ=false
 MY_EMAIL_ADDRESS=you@gmail.com
+AUTO_REPLY_MODE=auto
+AUTO_REPLY_DAILY_CAP=10
+AUTO_REPLY_INTERVAL_MINUTES=5
+AUTO_REPLY_LOOKBACK_DAYS=7
 ```
 
 * `primary` means your main calendar. Another calendar's ID is in Google
@@ -248,6 +259,26 @@ MY_EMAIL_ADDRESS=you@gmail.com
 * `MY_EMAIL_ADDRESS` is where briefings and reminders go when the Gmail profile
   cannot be read with your scopes. Unattended jobs only ever email this
   address (or the address returned by the Gmail profile).
+
+#### Replies to emails HASHBOT sent
+
+When `ENABLE_GMAIL_READ=true` and the worker is running, HASHBOT checks the
+inbox every `AUTO_REPLY_INTERVAL_MINUTES` for answers to emails **it** sent
+(matched by Gmail thread). It reads the reply, judges the tone and topic, and
+then:
+
+* **answers by itself** only for a routine or scheduling reply, from an address
+  it has written to before, when the model is confident and the daily cap is not
+  reached. The answer is sent inside the original thread.
+* **holds everything else** as a normal approval card on the **Approvals** page:
+  money, complaints, legal, personal or negative replies, first-time senders,
+  no-reply addresses, an unsure model, a placeholder answer, or a reply past
+  `AUTO_REPLY_DAILY_CAP`.
+
+Everything it read and decided appears on the **Replies** page, including the
+draft it wrote. `AUTO_REPLY_MODE=approve` holds every reply;
+`AUTO_REPLY_MODE=off` stops checking. Switching `ENABLE_GMAIL_READ` on or off
+changes the requested scopes, so click **Reconnect Google** afterwards.
 
 ### 3.6 First sign-in
 

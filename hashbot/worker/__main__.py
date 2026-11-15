@@ -33,6 +33,9 @@ def main() -> int:
     def briefing() -> None:
         jobs.run_briefing(settings, repos)
 
+    def replies() -> None:
+        jobs.run_reply_check(settings, repos)
+
     builtin = {"timezone": tz}
     scheduler.add_job(
         tick,
@@ -60,10 +63,30 @@ def main() -> int:
             **builtin,
         )
 
+    if settings.auto_reply_enabled:
+        scheduler.add_job(
+            replies,
+            trigger=IntervalTrigger(minutes=settings.auto_reply_interval_minutes, timezone=tz),
+            id="hashbot_replies",
+            name="Email replies",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
+            **builtin,
+        )
+
     print("HASHBOT worker started.")
     print(f"  Timezone: {tz}")
     print(f"  Database: {settings.db_path}")
     print(f"  Briefing: {settings.daily_briefing_time if settings.daily_briefing_enabled else 'disabled'}")
+    if settings.auto_reply_enabled:
+        print(
+            f"  Email replies: every {settings.auto_reply_interval_minutes} minute(s), "
+            f"mode '{settings.auto_reply_mode}', cap {settings.auto_reply_daily_cap}/day"
+        )
+    else:
+        print("  Email replies: disabled (needs Read Gmail + a reply mode)")
     print("  Reminders: checked every 30 seconds")
     print("Press Ctrl+C to stop.")
 

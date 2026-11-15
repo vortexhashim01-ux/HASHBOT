@@ -41,6 +41,10 @@ OVERRIDABLE_KEYS: frozenset[str] = frozenset(
         "GOOGLE_CALENDAR_ID",
         "ENABLE_GMAIL_READ",
         "MY_EMAIL_ADDRESS",
+        "AUTO_REPLY_MODE",
+        "AUTO_REPLY_DAILY_CAP",
+        "AUTO_REPLY_INTERVAL_MINUTES",
+        "AUTO_REPLY_LOOKBACK_DAYS",
         "DAILY_BRIEFING_ENABLED",
         "DAILY_BRIEFING_TIME",
         "TOOL_TIMEOUT_SECONDS",
@@ -84,6 +88,11 @@ class EnvSettings(BaseSettings):
 
     enable_gmail_read: bool = False
     my_email_address: str = ""
+
+    auto_reply_mode: str = "auto"
+    auto_reply_interval_minutes: int = 5
+    auto_reply_daily_cap: int = 10
+    auto_reply_lookback_days: int = 7
 
     daily_briefing_enabled: bool = True
     daily_briefing_time: str = "08:30"
@@ -287,6 +296,33 @@ class Settings:
     @property
     def my_email_address(self) -> str:
         return self.value("MY_EMAIL_ADDRESS").strip()
+
+    @property
+    def auto_reply_mode(self) -> str:
+        """off (never), approve (always ask), auto (send routine, hold risky)."""
+        mode = self.value("AUTO_REPLY_MODE").strip().lower()
+        return mode if mode in {"off", "approve", "auto"} else "auto"
+
+    @property
+    def auto_reply_enabled(self) -> bool:
+        """Auto-replies need inbox reading, or there is nothing to reply to."""
+        return (
+            self.auto_reply_mode != "off"
+            and self.gmail_read_enabled
+            and self.gmail_configured
+        )
+
+    @property
+    def auto_reply_daily_cap(self) -> int:
+        return self.get_int("AUTO_REPLY_DAILY_CAP", minimum=1)
+
+    @property
+    def auto_reply_interval_minutes(self) -> int:
+        return self.get_int("AUTO_REPLY_INTERVAL_MINUTES", minimum=1)
+
+    @property
+    def auto_reply_lookback_days(self) -> int:
+        return self.get_int("AUTO_REPLY_LOOKBACK_DAYS", minimum=1)
 
     @property
     def daily_briefing_enabled(self) -> bool:

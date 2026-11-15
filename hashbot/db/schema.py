@@ -103,6 +103,40 @@ CREATE TABLE IF NOT EXISTS usage_daily (
     day           TEXT PRIMARY KEY,
     user_messages INTEGER NOT NULL DEFAULT 0
 );
+
+-- Emails HASHBOT sent, so a later reply can be matched by Gmail thread.
+CREATE TABLE IF NOT EXISTS sent_emails (
+    message_id TEXT PRIMARY KEY,
+    thread_id  TEXT NOT NULL,
+    to_addr    TEXT NOT NULL DEFAULT '',
+    subject    TEXT NOT NULL DEFAULT '',
+    body       TEXT NOT NULL DEFAULT '',
+    sent_at    TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'tool'
+);
+CREATE INDEX IF NOT EXISTS idx_sent_emails_thread ON sent_emails(thread_id);
+
+-- Incoming replies, with the tone/category judgement and what was done.
+-- message_id is UNIQUE: one incoming message is never answered twice.
+CREATE TABLE IF NOT EXISTS email_replies (
+    id               TEXT PRIMARY KEY,
+    message_id       TEXT NOT NULL UNIQUE,
+    thread_id        TEXT NOT NULL,
+    from_addr        TEXT NOT NULL,
+    subject          TEXT NOT NULL DEFAULT '',
+    body             TEXT NOT NULL DEFAULT '',
+    tone             TEXT NOT NULL DEFAULT 'unknown',
+    category         TEXT NOT NULL DEFAULT 'other',
+    decision         TEXT NOT NULL DEFAULT 'held',
+    reason           TEXT NOT NULL DEFAULT '',
+    reply_subject    TEXT NOT NULL DEFAULT '',
+    reply_body       TEXT NOT NULL DEFAULT '',
+    seen_at          TEXT NOT NULL,
+    handled_at       TEXT,
+    action_id        TEXT,
+    reply_message_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_email_replies_seen ON email_replies(seen_at);
 """
 
 

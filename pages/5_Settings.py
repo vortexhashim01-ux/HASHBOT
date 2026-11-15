@@ -130,6 +130,41 @@ with st.form("settings_form"):
             ),
         )
 
+    st.subheader("Email replies")
+    col9, col10 = st.columns(2)
+    with col9:
+        auto_mode = st.selectbox(
+            "When someone replies to an email HASHBOT sent",
+            ["auto", "approve", "off"],
+            index=["auto", "approve", "off"].index(settings.auto_reply_mode),
+            help=(
+                "'auto' answers routine replies by itself and holds money, complaints, legal, "
+                "negative or unknown senders for your approval. 'approve' holds every reply. "
+                "'off' ignores replies. Needs 'Allow HASHBOT to read my inbox'."
+            ),
+        )
+        auto_cap = st.number_input(
+            "Auto-reply daily cap",
+            min_value=1,
+            max_value=100,
+            value=settings.auto_reply_daily_cap,
+            help="Maximum replies HASHBOT may send without you in one day.",
+        )
+    with col10:
+        auto_interval = st.number_input(
+            "Inbox check interval (minutes)",
+            min_value=1,
+            max_value=1440,
+            value=settings.auto_reply_interval_minutes,
+        )
+        auto_lookback = st.number_input(
+            "Reply lookback (days)",
+            min_value=1,
+            max_value=60,
+            value=settings.auto_reply_lookback_days,
+            help="Only replies newer than this are considered.",
+        )
+
     st.subheader("Advanced")
     col7, col8 = st.columns(2)
     with col7:
@@ -167,6 +202,10 @@ if submitted:
         "GOOGLE_SHEET_TAB": sheet_tab.strip(),
         "GOOGLE_CALENDAR_ID": calendar_id.strip(),
         "ENABLE_GMAIL_READ": "true" if gmail_read else "false",
+        "AUTO_REPLY_MODE": auto_mode,
+        "AUTO_REPLY_DAILY_CAP": str(int(auto_cap)),
+        "AUTO_REPLY_INTERVAL_MINUTES": str(int(auto_interval)),
+        "AUTO_REPLY_LOOKBACK_DAYS": str(int(auto_lookback)),
         "TOOL_TIMEOUT_SECONDS": str(int(tool_timeout)),
         "LLM_TIMEOUT_SECONDS": str(int(llm_timeout)),
     }

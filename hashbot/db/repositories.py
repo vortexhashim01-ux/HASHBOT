@@ -14,9 +14,11 @@ from typing import Any, Iterable
 from hashbot.core.models import (
     AuditEntry,
     Conversation,
+    EmailReply,
     Note,
     PendingAction,
     Reminder,
+    SentEmail,
     StoredMessage,
 )
 from hashbot.core.timeutil import utc_iso
@@ -598,6 +600,209 @@ class HeartbeatRepo:
         return {"last_beat": row["last_beat"], "status": row["status"], "detail": row["detail"] or ""}
 
 
+class SentEmailRepo:
+    """Emails HASHBOT sent, so a reply can be matched by Gmail thread id."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def remember(
+        self,
+        *,
+        message_id: str,
+        thread_id: str,
+        to_addr: str = "",
+        subject: str = "",
+        body: str = "",
+        source: str = "tool",
+    ) -> None:
+        if not message_id or not thread_id:
+            return
+        with self.db.connect() as conn:
+            conn.execute(
+                "INSERT INTO sent_emails "
+                "(message_id, thread_id, to_addr, subject, body, sent_at, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(message_id) DO NOTHING",
+                (
+                    message_id,
+                    thread_id,
+                    to_addr[:320],
+                    subject[:300],
+                    body[:20000],
+                    utc_iso(),
+                    source,
+                ),
+            )
+
+    def since(self, since_iso: str, *, limit: int = 500) -> list[SentEmail]:
+        """Sent emails, newest first. Also used to build the thread allow-list."""
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM sent_emails WHERE sent_at >= ? "
+                "ORDER BY sent_at DESC LIMIT ?",
+                (since_iso, limit),
+            ).fetchall()
+        return [self._row(row) for row in rows]
+
+    def get_by_thread(self, thread_id: str) -> SentEmail | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM sent_emails WHERE thread_id = ? "
+                "ORDER BY sent_at DESC LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        return self._row(row) if row else None
+
+    @staticmethod
+    def _row(row: sqlite3.Row) -> SentEmail:
+        return SentEmail(
+            message_id=row["message_id"],
+            thread_id=row["thread_id"],
+            to_addr=row["to_addr"],
+            subject=row["subject"],
+            body=row["body"],
+            sent_at=row["sent_at"],
+            source=row["source"],
+        )
+
+
+class ReplyRepo:
+    """Incoming email replies and the decision made about each one."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def exists(self, message_id: str) -> bool:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM email_replies WHERE message_id = ? LIMIT 1", (message_id,)
+            ).fetchone()
+        return row is not None
+
+    def add(
+        self,
+        *,
+        message_id: str,
+        thread_id: str,
+        from_addr: str,
+        subject: str,
+        body: str,
+        tone: str,
+        category: str,
+        decision: str,
+        reason: str,
+        reply_subject: str,
+        reply_body: str,
+        action_id: str | None = None,
+        reply_message_id: str | None = None,
+    ) -> EmailReply | None:
+        """Store one reply. Returns None when it was already handled.
+
+        The UNIQUE constraint on ``message_id`` is the real guard against two
+        processes (worker + the page button) answering the same email twice.
+        """
+        reply = EmailReply(
+            id=_new_id(),
+            message_id=message_id,
+            thread_id=thread_id,
+            from_addr=from_addr,
+            subject=subject,
+            body=body,
+            tone=tone,
+            category=category,
+            decision=decision,
+            reason=reason,
+            reply_subject=reply_subject,
+            reply_body=reply_body,
+            seen_at=utc_iso(),
+            handled_at=utc_iso(),
+            action_id=action_id,
+            reply_message_id=reply_message_id,
+        )
+        with self.db.connect() as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO email_replies "
+                    "(id, message_id, thread_id, from_addr, subject, body, tone, category, "
+                    " decision, reason, reply_subject, reply_body, seen_at, handled_at, "
+                    " action_id, reply_message_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        reply.id,
+                        reply.message_id,
+                        reply.thread_id,
+                        reply.from_addr,
+                        reply.subject,
+                        reply.body,
+                        reply.tone,
+                        reply.category,
+                        reply.decision,
+                        reply.reason,
+                        reply.reply_subject,
+                        reply.reply_body,
+                        reply.seen_at,
+                        reply.handled_at,
+                        reply.action_id,
+                        reply.reply_message_id,
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                return None
+        return reply
+
+    def recent(self, limit: int = 100) -> list[EmailReply]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM email_replies ORDER BY seen_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [self._row(row) for row in rows]
+
+    def count_auto_sent_since(self, since_iso: str) -> int:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM email_replies "
+                "WHERE decision = 'auto_sent' AND seen_at >= ?",
+                (since_iso,),
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def get(self, reply_id: str) -> EmailReply | None:
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM email_replies WHERE id = ?", (reply_id,)
+            ).fetchone()
+        return self._row(row) if row else None
+
+    def forget(self, message_id: str) -> int:
+        """Remove a row so a failed reply can be tried again on the next poll."""
+        with self.db.connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM email_replies WHERE message_id = ?", (message_id,)
+            )
+            return cursor.rowcount
+
+    @staticmethod
+    def _row(row: sqlite3.Row) -> EmailReply:
+        return EmailReply(
+            id=row["id"],
+            message_id=row["message_id"],
+            thread_id=row["thread_id"],
+            from_addr=row["from_addr"],
+            subject=row["subject"],
+            body=row["body"],
+            tone=row["tone"],
+            category=row["category"],
+            decision=row["decision"],
+            reason=row["reason"],
+            reply_subject=row["reply_subject"],
+            reply_body=row["reply_body"],
+            seen_at=row["seen_at"],
+            handled_at=row["handled_at"],
+            action_id=row["action_id"],
+            reply_message_id=row["reply_message_id"],
+        )
+
+
 class Repositories:
     """Container so callers can pass one object around."""
 
@@ -613,3 +818,5 @@ class Repositories:
         self.reminders = ReminderRepo(db)
         self.usage = UsageRepo(db)
         self.heartbeat = HeartbeatRepo(db)
+        self.sent_emails = SentEmailRepo(db)
+        self.replies = ReplyRepo(db)

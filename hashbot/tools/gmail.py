@@ -11,11 +11,13 @@ send is aborted, so what the user approved is exactly what is sent.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from hashbot.core.email_utils import (
     EmailValidationError,
+    is_placeholder_body,
+    is_placeholder_subject,
+    looks_like_instruction,
     validate_email_list,
     validate_header_value,
 )
@@ -47,7 +49,7 @@ def _subject(value: object) -> str:
         subject = validate_header_value(require_text(value, "subject"), field="subject")
     except EmailValidationError as exc:
         raise ToolError(str(exc)) from exc
-    if subject.strip(" .!?…").lower() in _PLACEHOLDER_SUBJECTS:
+    if is_placeholder_subject(subject):
         raise ToolError(
             f"'{subject}' is not a subject line. Write a few words that name the topic, "
             "e.g. 'Congrats on the new job', then call the tool again."
@@ -55,78 +57,25 @@ def _subject(value: object) -> str:
     return subject
 
 
-# The model is told to compose the email, but it sometimes copies the request
-# into "body" ("message", "send a message to Ravi"). Sending that would be worse
-# than failing, so the tool refuses placeholders and gives the model one more
-# turn with a specific instruction to write the real text.
-_PLACEHOLDER_BODIES = {
-    "message",
-    "messages",
-    "email",
-    "mail",
-    "draft",
-    "body",
-    "text",
-    "note",
-    "content",
-    "hi",
-    "hello",
-    "hey",
-    "test",
-    "testing",
-    "todo",
-    "tbd",
-    "n/a",
-    "na",
-    "none",
-    "nothing",
-    "as discussed",
-    "see attached",
-    "see below",
-    "please see below",
-    "your message here",
-    "write something",
-    "sample text",
-}
-
-_PLACEHOLDER_SUBJECTS = {
-    "message",
-    "email",
-    "mail",
-    "hi",
-    "hello",
-    "test",
-    "testing",
-    "untitled",
-    "no subject",
-    "subject",
-    "new message",
-    "draft",
-    "note",
-}
-
-# "send a message to X", "write an email saying ..." - an instruction, not a message.
-_WRITE_INSTRUCTION = re.compile(
-    r"^(?:please\s+)?(?:send|write|draft|compose|shoot|drop)\s+(?:a|an|the)?\s*"
-    r"(?:message|email|mail|note|text|whatsapp)\b",
-    re.IGNORECASE,
-)
-
-
 def _ready_body(value: object) -> str:
-    """Return the body only if it looks like real email text, not an instruction."""
+    """Return the body only if it looks like real email text, not an instruction.
+
+    The model is told to compose the email, but it sometimes copies the request
+    into "body" ("message", "send a message to Ravi"). Sending that would be
+    worse than failing, so the tool refuses placeholders and gives the model one
+    more turn with a specific instruction to write the real text.
+    """
     body = str(value or "").strip()
     if not body:
         raise ToolError("The email body is empty.")
     plain = " ".join(body.split()).strip("\"'")
-    key = plain.strip(" .!?…").lower()
-    if key in _PLACEHOLDER_BODIES:
+    if is_placeholder_body(plain):
         raise ToolError(
             f"'{plain}' is a placeholder, not an email. Write the message the recipient should "
             "actually read - a greeting, the purpose in a sentence or two, the detail the user "
             "mentioned, and a sign-off - then call the tool again with that text as body."
         )
-    if len(plain) <= 60 and _WRITE_INSTRUCTION.match(plain):
+    if looks_like_instruction(plain):
         raise ToolError(
             f"The body still reads like the instruction ('{plain}'), not the message. Rewrite it "
             "as the email itself, in the user's voice, and call the tool again."
@@ -136,6 +85,50 @@ def _ready_body(value: object) -> str:
 
 def _new_recipient_flags(repos: Repositories, addresses: list[str]) -> list[str]:
     return [address for address in addresses if not repos.recipients.is_known(address)]
+
+
+def _thread_args(arguments: dict[str, Any]) -> dict[str, str]:
+    """Reply-in-thread fields. Header values must never contain a line break."""
+    values = {
+        "thread_id": str(arguments.get("thread_id") or "").strip(),
+        "in_reply_to": str(arguments.get("in_reply_to") or "").strip(),
+        "references": str(arguments.get("references") or "").strip(),
+    }
+    for value in values.values():
+        if not value:
+            continue
+        try:
+            validate_header_value(value, field="thread id", max_length=4000)
+        except EmailValidationError as exc:
+            raise ToolError(str(exc)) from exc
+    return values
+
+
+def _record_sent(
+    gmail: GmailClient,
+    repos: Repositories,
+    *,
+    message_id: str,
+    to: list[str],
+    subject: str,
+    body: str,
+) -> None:
+    """Remember the thread so an incoming reply can be recognised later.
+
+    Reading the thread id needs the read scope; without it this is skipped and
+    the auto-replier simply has nothing to match.
+    """
+    try:
+        thread_id = gmail.message_thread_id(message_id)
+        repos.sent_emails.remember(
+            message_id=message_id,
+            thread_id=thread_id,
+            to_addr=", ".join(to),
+            subject=subject,
+            body=body,
+        )
+    except Exception:  # noqa: BLE001 - bookkeeping must never fail a send
+        pass
 
 
 def build_gmail_tools(
@@ -195,12 +188,18 @@ def build_gmail_tools(
         cc = _validated(arguments.get("cc"), "cc recipient")
         subject = _subject(arguments.get("subject"))
         body = _ready_body(arguments.get("body"))
+        thread = _thread_args(arguments)
         if not to:
             raise ToolError("An email needs at least one recipient.")
         unknown = _new_recipient_flags(repos, to + cc)
+        heading = (
+            "Send this reply (it stays in the same email thread):\n\n"
+            if thread["thread_id"]
+            else "Send this email:\n\n"
+        )
         preview = (
-            "Send this email:\n\n"
-            f"To: {', '.join(to)}\n"
+            heading
+            + f"To: {', '.join(to)}\n"
             f"Cc: {', '.join(cc) or '(none)'}\n"
             f"Subject: {subject}\n\n"
             f"{body}\n\n"
@@ -208,6 +207,8 @@ def build_gmail_tools(
             + "Sending cannot be undone."
         )
         frozen = {"to": to, "cc": cc, "subject": subject, "body": body}
+        if thread["thread_id"]:
+            frozen.update(thread)
         return PreparedAction(preview=preview, arguments=frozen)
 
     def send_email(arguments: dict[str, Any]) -> ToolResult:
@@ -222,13 +223,29 @@ def build_gmail_tools(
                 )
             message_id = gmail.send_draft(draft_id)
             to = current.to
+            subject = current.subject
+            body = current.body
         else:
             to = _validated(arguments.get("to"), "recipient")
             cc = _validated(arguments.get("cc"), "cc recipient")
             subject = _subject(arguments.get("subject"))
             body = _ready_body(arguments.get("body"))
-            message_id = gmail.send_email(to=to, cc=cc, subject=subject, body=body)
+            thread = _thread_args(arguments)
+            if thread["thread_id"]:
+                message_id = gmail.send_reply(
+                    to=to,
+                    subject=subject,
+                    body=body,
+                    thread_id=thread["thread_id"],
+                    in_reply_to=thread["in_reply_to"],
+                    references=thread["references"],
+                )
+            else:
+                message_id = gmail.send_email(to=to, cc=cc, subject=subject, body=body)
 
+        _record_sent(
+            gmail, repos, message_id=message_id, to=to, subject=subject, body=body
+        )
         for address in to:
             repos.recipients.remember(address)
         return ToolResult.success(
@@ -347,6 +364,21 @@ def build_gmail_tools(
                             "the concrete detail the user gave, and a sign-off. Compose this "
                             "yourself. Never the user's instruction and never a placeholder word."
                         ),
+                    },
+                    "thread_id": {
+                        "type": "string",
+                        "description": (
+                            "Only when replying inside an existing Gmail thread; the reply then "
+                            "stays under the original email."
+                        ),
+                    },
+                    "in_reply_to": {
+                        "type": "string",
+                        "description": "Optional Message-ID of the message being replied to.",
+                    },
+                    "references": {
+                        "type": "string",
+                        "description": "Optional References header from the original message.",
                     },
                 },
             },

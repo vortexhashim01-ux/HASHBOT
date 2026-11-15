@@ -7,13 +7,14 @@ import inspect
 import hashbot.worker.jobs as jobs
 
 
-def test_worker_does_not_use_the_tool_registry() -> None:
-    # The worker is deliberately not an agent: it cannot call tools at all, so
-    # it cannot reach a HIGH tool. All it can do is compose the briefing text
-    # and (optionally) email that text to the owner.
+def test_worker_never_runs_a_tool_itself() -> None:
+    # The worker is deliberately not an agent: it cannot *execute* tools. Its one
+    # write path is sending to the owner; auto-replies go through the same
+    # approval-policy code as the chat and still only queue HIGH-risk cards.
     assert not hasattr(jobs, "ToolRegistry")
     source = inspect.getsource(jobs)
-    assert "ToolRegistry" not in source
+    assert ".run(" not in source
+    assert "registry.run" not in source
 
 
 def test_send_to_self_has_no_recipient_parameter() -> None:

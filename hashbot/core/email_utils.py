@@ -86,3 +86,87 @@ def display_address(address: str) -> str:
     """Best-effort pretty display, never trusting the input."""
     name, addr = parseaddr(address or "")
     return f"{name} <{addr}>" if name else addr
+
+
+# --------------------------------------------------------------------------
+# Placeholder detection: "message" is an instruction to write, not writing.
+# Shared by the Gmail tools (which refuse to send it) and the auto-replier
+# (which refuses to send an LLM answer that is not an answer).
+# --------------------------------------------------------------------------
+PLACEHOLDER_BODIES: frozenset[str] = frozenset(
+    {
+        "message",
+        "messages",
+        "email",
+        "mail",
+        "draft",
+        "body",
+        "text",
+        "note",
+        "content",
+        "hi",
+        "hello",
+        "hey",
+        "test",
+        "testing",
+        "todo",
+        "tbd",
+        "n/a",
+        "na",
+        "none",
+        "nothing",
+        "as discussed",
+        "see attached",
+        "see below",
+        "please see below",
+        "your message here",
+        "write something",
+        "sample text",
+    }
+)
+
+PLACEHOLDER_SUBJECTS: frozenset[str] = frozenset(
+    {
+        "message",
+        "email",
+        "mail",
+        "hi",
+        "hello",
+        "test",
+        "testing",
+        "untitled",
+        "no subject",
+        "subject",
+        "new message",
+        "draft",
+        "note",
+    }
+)
+
+# "send a message to X", "write an email saying ..." - an instruction, not a message.
+_WRITE_INSTRUCTION_RE = re.compile(
+    r"^(?:please\s+)?(?:send|write|draft|compose|shoot|drop)\s+(?:a|an|the)?\s*"
+    r"(?:message|email|mail|note|text|whatsapp)\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_text(text: str) -> str:
+    """Collapse whitespace and strip wrapping quotes/punctuation for comparisons."""
+    plain = " ".join((text or "").split()).strip("\"'")
+    return plain.strip(" .!?…").lower()
+
+
+def is_placeholder_body(body: str) -> bool:
+    return normalize_text(body) in PLACEHOLDER_BODIES
+
+
+def is_placeholder_subject(subject: str) -> bool:
+    return normalize_text(subject) in PLACEHOLDER_SUBJECTS
+
+
+def looks_like_instruction(text: str) -> bool:
+    """True for short text that tells someone to write, e.g. 'send a message to Sam'."""
+    plain = " ".join((text or "").split()).strip("\"'")
+    return len(plain) <= 60 and bool(_WRITE_INSTRUCTION_RE.match(plain))
+

@@ -194,5 +194,39 @@ def run_briefing(settings: Settings, repos: Repositories) -> None:
         heartbeat(repos, status="error", detail=f"briefing failed: {str(exc)[:250]}")
 
 
+def check_replies(settings: Settings, repos: Repositories) -> str:
+    """One inbox poll: read replies to HASHBOT emails, answer safe ones, hold risky ones."""
+    from hashbot.app_context import AppContext
+    from hashbot.core.auto_reply import process_replies
+
+    if not settings.auto_reply_enabled:
+        return "auto-reply is off"
+
+    ctx = AppContext(settings)
+    if not ctx.has_llm_key():
+        return "no API key, so replies cannot be read"
+    gmail = ctx.gmail()
+    if gmail is None:
+        return ctx.google_error or "Gmail is not available"
+    result = process_replies(
+        settings,
+        repos,
+        gmail=gmail,
+        llm=ctx.llm(),
+        registry=ctx.build_registry(),
+    )
+    return result.detail or result.summary()
+
+
+def run_reply_check(settings: Settings, repos: Repositories) -> None:
+    try:
+        detail = check_replies(settings, repos)
+        heartbeat(repos, status="running", detail=f"replies: {detail}")
+    except ReconnectRequiredError as exc:
+        heartbeat(repos, status="google_reconnect_required", detail=exc.message)
+    except Exception as exc:  # noqa: BLE001
+        heartbeat(repos, status="error", detail=f"reply check failed: {str(exc)[:250]}")
+
+
 def briefing_time(settings: Settings) -> time:
     return parse_hhmm(settings.daily_briefing_time, field="DAILY_BRIEFING_TIME")

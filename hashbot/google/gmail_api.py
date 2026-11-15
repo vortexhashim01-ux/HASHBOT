@@ -206,6 +206,50 @@ class GmailClient:
             raise _friendly_error(exc) from exc
         return str(sent.get("id", ""))
 
+    def send_reply(
+        self,
+        *,
+        to: list[str],
+        subject: str,
+        body: str,
+        thread_id: str,
+        in_reply_to: str = "",
+        references: str = "",
+    ) -> str:
+        """Send an answer inside an existing thread (used by the auto-replier)."""
+        to = validate_email_list(to, field="recipient")
+        subject = validate_header_value(subject, field="subject")
+        if not to:
+            raise ToolError("A reply needs at least one recipient.")
+        message = _build_message(to=to, cc=[], subject=subject, body=body)
+        if in_reply_to:
+            message["In-Reply-To"] = validate_header_value(in_reply_to, field="in-reply-to")
+        if references:
+            message["References"] = validate_header_value(references, field="references")
+        payload: dict[str, Any] = {"raw": _b64url(message.as_string())}
+        if thread_id:
+            payload["threadId"] = thread_id
+        try:
+            sent = self._service.users().messages().send(userId="me", body=payload).execute()
+        except Exception as exc:  # noqa: BLE001
+            raise _friendly_error(exc) from exc
+        return str(sent.get("id", ""))
+
+    def message_thread_id(self, message_id: str) -> str:
+        """The Gmail thread a sent message landed in (needs read access)."""
+        if not message_id:
+            return ""
+        try:
+            meta = (
+                self._service.users()
+                .messages()
+                .get(userId="me", id=message_id, format="minimal")
+                .execute()
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise _friendly_error(exc) from exc
+        return str(meta.get("threadId", ""))
+
     # -------------------------------------------------------------------- read
     def search(self, query: str, *, max_results: int = 10) -> list[dict[str, str]]:
         try:
@@ -242,6 +286,7 @@ class GmailClient:
             results.append(
                 {
                     "id": message_id,
+                    "thread_id": str(item.get("threadId", "")),
                     "subject": headers.get("subject", "(no subject)"),
                     "from": headers.get("from", ""),
                     "date": headers.get("date", ""),
@@ -268,6 +313,9 @@ class GmailClient:
         body = _payload_text(payload)
         return {
             "id": message_id,
+            "thread_id": str(message.get("threadId", "")),
+            "message_id_header": headers.get("message-id", ""),
+            "references": headers.get("references", ""),
             "subject": headers.get("subject", "(no subject)"),
             "from": headers.get("from", ""),
             "to": headers.get("to", ""),

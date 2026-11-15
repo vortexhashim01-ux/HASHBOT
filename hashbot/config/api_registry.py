@@ -77,6 +77,12 @@ def _valid_provider(value: str) -> str | None:
     return "Must be 'gemini' or 'anthropic'."
 
 
+def _valid_auto_reply_mode(value: str) -> str | None:
+    if (value or "").strip().lower() in {"off", "approve", "auto"}:
+        return None
+    return "Must be 'off', 'approve' or 'auto'."
+
+
 @dataclass(frozen=True)
 class ApiKeyInfo:
     key: str
@@ -411,6 +417,68 @@ API_REGISTRY: tuple[ApiKeyInfo, ...] = (
         default_value="",
         impact_if_missing="HASHBOT tries the Gmail profile; without either, unattended email is skipped.",
         validator=_valid_email,
+    ),
+    ApiKeyInfo(
+        key="AUTO_REPLY_MODE",
+        label="Reply to email replies",
+        purpose=(
+            "What happens when someone replies to an email HASHBOT sent. 'auto' answers warm, "
+            "routine replies by itself and holds money, complaints, legal, negative or unknown "
+            "senders for your approval. 'approve' holds every reply. 'off' does nothing."
+        ),
+        required_for=None,
+        secret=False,
+        category="Email",
+        get_it_from="Requires 'Read Gmail' above, so the gmail.readonly scope is granted too.",
+        cost_or_free_tier="Free.",
+        used_by="Worker, Replies page",
+        default_value="auto",
+        impact_if_missing=(
+            "Uses 'auto'. Nothing happens until Read Gmail is on and the scheduler worker runs."
+        ),
+        validator=_valid_auto_reply_mode,
+    ),
+    ApiKeyInfo(
+        key="AUTO_REPLY_DAILY_CAP",
+        label="Auto-reply daily cap",
+        purpose="Maximum replies HASHBOT may send by itself in one day.",
+        required_for=None,
+        secret=False,
+        category="Email",
+        get_it_from="You choose. 10 is a cautious default.",
+        cost_or_free_tier="Free.",
+        used_by="Worker",
+        default_value="10",
+        impact_if_missing="Uses 10 auto-sent replies per day; the rest wait for approval.",
+        validator=_positive_int,
+    ),
+    ApiKeyInfo(
+        key="AUTO_REPLY_INTERVAL_MINUTES",
+        label="Inbox check interval",
+        purpose="How often the worker looks for new replies.",
+        required_for=None,
+        secret=False,
+        category="Email",
+        get_it_from="You choose, in minutes.",
+        cost_or_free_tier="Free.",
+        used_by="Worker",
+        default_value="5",
+        impact_if_missing="Uses 5 minutes.",
+        validator=_positive_int,
+    ),
+    ApiKeyInfo(
+        key="AUTO_REPLY_LOOKBACK_DAYS",
+        label="Reply lookback (days)",
+        purpose="Only replies newer than this are considered.",
+        required_for=None,
+        secret=False,
+        category="Email",
+        get_it_from="You choose, in days.",
+        cost_or_free_tier="Free.",
+        used_by="Worker",
+        default_value="7",
+        impact_if_missing="Uses 7 days.",
+        validator=_positive_int,
     ),
     # ------------------------------------------------------------ Scheduler
     ApiKeyInfo(

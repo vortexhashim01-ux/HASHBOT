@@ -147,6 +147,41 @@ class ParsedDraft:
     content_hash: str
 
 
+@dataclass(frozen=True)
+class SentEmail:
+    """One email HASHBOT sent, kept so a reply can be recognised later."""
+
+    message_id: str
+    thread_id: str
+    to_addr: str
+    subject: str
+    body: str
+    sent_at: str
+    source: str = "tool"
+
+
+@dataclass(frozen=True)
+class EmailReply:
+    """An incoming reply to a HASHBOT email and what was decided about it."""
+
+    id: str
+    message_id: str
+    thread_id: str
+    from_addr: str
+    subject: str
+    body: str
+    tone: str
+    category: str
+    decision: str  # auto_sent | held | skipped | failed
+    reason: str
+    reply_subject: str
+    reply_body: str
+    seen_at: str
+    handled_at: str | None = None
+    action_id: str | None = None
+    reply_message_id: str | None = None
+
+
 def dt_from_iso(value: str) -> datetime:
     from hashbot.core.timeutil import parse_iso
 
