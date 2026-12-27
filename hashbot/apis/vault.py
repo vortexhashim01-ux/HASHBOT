@@ -125,7 +125,9 @@ class ApiKeyService:
                 " last_test_message = '', updated_at = excluded.updated_at",
                 (user.id, name, ciphertext, hint, now, now),
             )
-        self._audit(user.id, "apikey.saved", f"{name} key saved ({'…' + hint})", True)
+        # Never write the hint to the audit log: the cross-account admin views
+        # show audit summaries and must not receive any part of another user's key.
+        self._audit(user.id, "apikey.saved", f"{name} key saved", True)
         return self.status(user.id, name)
 
     def remove_key(self, user: User, provider: str) -> bool:

@@ -449,18 +449,14 @@ with tab_requests:
     with filters[1]:
         req_status = st.selectbox(
             "Status",
-            ["All", "ok", "error", "rate_limited", "cancelled", "Errors (any)"],
+            ["All", "ok", "error", "rate_limited", "cancelled", "errors"],
             key="admin_req_status",
         )
     with filters[2]:
         req_limit = st.selectbox(
             "Show", [25, 50, 100, 200], index=1, key="admin_req_limit"
         )
-    status_arg = None
-    if req_status == "Errors (any)":
-        status_arg = "errors"
-    elif req_status != "All":
-        status_arg = req_status
+    status_arg = None if req_status == "All" else req_status
     requests = api.recent_requests(
         user,
         limit=int(req_limit),

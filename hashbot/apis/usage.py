@@ -139,7 +139,9 @@ class ApiUsageStore:
         if status == "ok":
             clauses.append("ok = 1")
         elif status == "errors":
-            clauses.append("ok = 0 AND status NOT IN ('cancelled')")
+            # Provider / HASHBOT failures only: rate-limit blocks and cancelled
+            # streams are separate statuses and have their own filters.
+            clauses.append("ok = 0 AND status = 'error'")
         elif status:
             clauses.append("status = ?")
             params.append(status)
