@@ -216,7 +216,8 @@ def write_env_updates(path: Path, updates: dict[str, str]) -> None:
     """Apply ``updates`` to a ``.env`` file, preserving comments and newlines."""
     path = Path(path)
     try:
-        original = path.read_text(encoding="utf-8")
+        with open(path, "r", encoding="utf-8", newline="") as handle:
+            original = handle.read()
     except FileNotFoundError:
         original = ""
     newline = "\r\n" if "\r\n" in original else "\n"
@@ -844,7 +845,7 @@ def run_start(args, *, project_root: Path = PROJECT_ROOT, say=print) -> int:
             "started_at": datetime.now().isoformat(timespec="seconds"),
             "project_root": str(root),
         }
-        save_run_state(run_file, state)
+        save_run_state(state, run_file)
         say(f"[HASHBOT] Waiting for the web app to answer at http://localhost:{port} ...")
 
         def _app_exited() -> bool:
@@ -1005,6 +1006,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Line-buffer output so progress appears immediately, including when
+    # stdout is redirected to a file.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(line_buffering=True)
+        except (AttributeError, ValueError, OSError):
+            pass
     arguments = list(sys.argv[1:] if argv is None else argv)
     if not arguments:
         arguments = ["start"]
@@ -1049,6 +1057,12 @@ def main(argv: list[str] | None = None) -> int:
     except LaunchError as exc:
         print(f"\n[HASHBOT] ERROR: {exc}", file=sys.stderr)
         return 1
+    except EOFError:
+        print(
+            "\n[HASHBOT] Setup cancelled: the questions need an interactive terminal.",
+            file=sys.stderr,
+        )
+        return 130
     except KeyboardInterrupt:
         print("\n[HASHBOT] Cancelled.")
         return 130

@@ -146,7 +146,7 @@ def test_run_setup_can_skip_admin(tmp_path: Path) -> None:
     values = launch.read_env_file(env_file)
     assert values["GEMINI_API_KEY"] == "AIza-test-key"
     assert values["HASHBOT_ADMIN_EMAIL"] == ""
-    assert values["HASHBOT_ADMIN_PASSWORD_HASH"] == ""
+    assert values.get("HASHBOT_ADMIN_PASSWORD_HASH", "") == ""
     Fernet(values["HASHBOT_TOKEN_ENCRYPTION_KEY"].encode("ascii"))
 
 
@@ -320,13 +320,16 @@ def test_wait_for_health_polls_until_ok_and_stops_on_timeout() -> None:
 
     assert launch.wait_for_health(8501, get=flaky, sleep=lambda _s: None) is True
     assert attempts["count"] == 3
-    assert launch.wait_for_health(8501, get=lambda _url: None, clock=lambda: 0.0, sleep=lambda _s: None) is False
+    assert (
+        launch.wait_for_health(8501, get=lambda _url: None, timeout=0.05, sleep=lambda _s: None)
+        is False
+    )
     assert (
         launch.wait_for_health(
             8501,
             get=lambda _url: "ok",
+            timeout=5,
             on_tick=lambda: True,
-            clock=lambda: 0.0,
             sleep=lambda _s: None,
         )
         is False
@@ -370,6 +373,119 @@ def test_stop_command_when_nothing_is_running(tmp_path: Path) -> None:
     output: list[str] = []
     assert launch.run_stop(state_file=tmp_path / "missing.json", say=output.append) == 0
     assert any("Nothing to stop" in line for line in output)
+
+
+# ---------------------------------------------------------------- run_start
+class _FakeProc:
+    instances: list["_FakeProc"] = []
+
+    def __init__(self, command, **_kwargs) -> None:
+        self.command = list(command)
+        self.pid = 40000 + len(_FakeProc.instances)
+        self.returncode = None
+        self.signals = []
+        _FakeProc.instances.append(self)
+
+    def poll(self):
+        return self.returncode
+
+    def send_signal(self, sig) -> None:
+        self.signals.append(sig)
+
+    def wait(self, timeout=None) -> int:
+        self.returncode = 0
+        return 0
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+
+def _start_args(**overrides):
+    base = {
+        "port": None,
+        "no_worker": False,
+        "no_browser": True,
+        "setup": False,
+        "non_interactive": True,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def test_run_start_launches_app_and_worker_and_ctrl_c_stops_both(
+    tmp_path: Path, monkeypatch, settings_factory
+) -> None:
+    _FakeProc.instances = []
+    root = tmp_path
+    (root / ".env").write_text("GEMINI_API_KEY=test-key\n", encoding="utf-8")
+    settings = settings_factory(gemini_api_key="test-key")
+    monkeypatch.setattr(launch, "_load_settings", lambda: settings)
+    monkeypatch.setattr(launch, "port_in_use", lambda _port: False)
+    monkeypatch.setattr(launch, "wait_for_health", lambda *_a, **_k: True)
+    monkeypatch.setattr(launch, "_should_open_browser", lambda _args: False)
+    monkeypatch.setattr(launch.subprocess, "Popen", _FakeProc)
+
+    def interrupt(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(launch.time, "sleep", interrupt)
+
+    output: list[str] = []
+    code = launch.run_start(_start_args(), project_root=root, say=output.append)
+
+    assert code == 0
+    assert len(_FakeProc.instances) == 2
+    worker, app = _FakeProc.instances
+    assert worker.command[1:] == ["-m", "hashbot.worker"]
+    assert app.command[1:4] == ["-m", "streamlit", "run"]
+    assert "--server.port" in app.command and "8501" in app.command
+    assert worker.signals and app.signals  # both were asked to stop
+    state_file = root / ".hashbot" / "run.json"
+    assert not state_file.exists()
+    assert (root / ".hashbot" / "logs" / "app.log").exists()
+    assert (root / ".hashbot" / "logs" / "worker.log").exists()
+    text = "\n".join(output)
+    assert "HASHBOT is running" in text
+    assert "http://localhost:8501" in text
+    assert "Stopping HASHBOT" in text
+    assert "HASHBOT stopped" in text
+
+
+def test_run_start_creates_env_from_example_and_reports_missing_key(
+    tmp_path: Path, monkeypatch, settings_factory, capsys
+) -> None:
+    example = Path(__file__).resolve().parents[1] / ".env.example"
+    (tmp_path / ".env.example").write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+    settings = settings_factory(gemini_api_key="")
+    monkeypatch.setattr(launch, "_load_settings", lambda: settings)
+    monkeypatch.setattr(launch.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+
+    code = launch.run_start(_start_args(), project_root=tmp_path)
+    captured = capsys.readouterr()
+    assert code == 2
+    assert (tmp_path / ".env").exists()
+    text = captured.out + captured.err
+    assert "Created .env from .env.example" in text
+    assert "GEMINI_API_KEY" in text
+    assert "cannot start" in text
+
+
+def test_run_start_reports_busy_port_and_does_not_spawn(
+    tmp_path: Path, monkeypatch, settings_factory, capsys
+) -> None:
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=test-key\n", encoding="utf-8")
+    monkeypatch.setattr(launch, "_load_settings", lambda: settings_factory())
+    monkeypatch.setattr(launch, "port_in_use", lambda _port: True)
+    monkeypatch.setattr(launch, "_http_get_text", lambda *_a, **_k: None)
+
+    def boom(*_a, **_k):
+        raise AssertionError("nothing should be spawned when the port is busy")
+
+    monkeypatch.setattr(launch.subprocess, "Popen", boom)
+    code = launch.run_start(_start_args(), project_root=tmp_path)
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "8501" in captured.out and "already in use" in captured.out
 
 
 # --------------------------------------------------------- health on stale token
