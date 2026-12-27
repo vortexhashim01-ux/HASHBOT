@@ -10,17 +10,12 @@ from __future__ import annotations
 import streamlit as st
 
 import hashbot.ui as ui
-from hashbot.config.settings import get_settings
 from hashbot.core.auto_reply import auto_sent_today
 from hashbot.core.timeutil import human_dt, parse_iso
 from hashbot.tools.errors import ToolError
 
-ui.setup_page("Replies", "📨")
-settings = get_settings()
-if not ui.guard_password(settings):
-    st.stop()
-ctx = ui.context()
-ui.sidebar_brand()
+# Replies are read from this user's own Gmail account only.
+ctx = ui.page("Replies", "📨")
 
 st.title("📨 Replies")
 st.caption(
@@ -40,19 +35,19 @@ mode_text = {
 if not read_on:
     st.warning(
         "Inbox reading is off, so replies cannot be seen. Turn on **Allow HASHBOT to read my "
-        "inbox** on the Settings page, then click **Reconnect Google** on Environment & APIs "
-        "so the read permission is granted."
+        "inbox** on the Settings page, then use **Connect Google** on Settings so the read "
+        "permission is granted."
     )
 elif not read_ready:
     st.warning(
         "Inbox reading is switched on, but Google has not granted the permission yet. Open "
-        "**Environment & APIs** and click **Reconnect Google** once. Your Gmail sending "
-        "tools keep working in the meantime."
+        "**Settings** and use **Reconnect Google** once. Your Gmail sending tools keep "
+        "working in the meantime."
     )
-elif not ctx.settings.auto_reply_enabled:
+elif not ctx.auto_reply_enabled:
     st.info(
-        "Auto-reply needs Google to be connected. Open **Environment & APIs** and click "
-        "**Reconnect Google** if you changed the read setting."
+        "Auto-reply needs your Google account to be connected with inbox reading. Open "
+        "**Settings** and reconnect Google if you changed the read setting."
     )
 else:
     st.info(f"Reply mode: **{mode}** - {mode_text}.")
@@ -65,7 +60,7 @@ else:
 
 auto_today = auto_sent_today(ctx.repos, ctx.settings)
 recent = ctx.repos.replies.recent(100)
-can_check = ctx.settings.auto_reply_enabled and read_ready
+can_check = ctx.auto_reply_enabled and read_ready
 
 left, right = st.columns([2, 1])
 with left:
@@ -84,7 +79,10 @@ if check:
 
     with st.spinner("Reading the inbox..."):
         try:
-            st.session_state["reply_check_flash"] = ("success", check_replies(ctx.settings, ctx.repos))
+            st.session_state["reply_check_flash"] = (
+                "success",
+                check_replies(ctx.settings, ctx.repos, ctx=ctx),
+            )
         except ToolError as exc:
             st.session_state["reply_check_flash"] = ("error", exc.message)
         except Exception as exc:  # noqa: BLE001 - never show a raw traceback

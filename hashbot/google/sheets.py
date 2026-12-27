@@ -52,7 +52,8 @@ def _friendly_error(exc: Exception) -> ToolError:
         return ToolError("Google is rate-limiting requests. Wait a minute and try again.")
     if "404" in text:
         return ToolError(
-            "That spreadsheet or tab was not found. Check GOOGLE_SHEET_ID and GOOGLE_SHEET_TAB."
+            "That spreadsheet or tab was not found. Ask an administrator to check "
+            "GOOGLE_SHEET_ID and GOOGLE_SHEET_TAB."
         )
     if "403" in text:
         return ToolError(
@@ -65,7 +66,8 @@ class SheetsClient:
     def __init__(self, credentials: Credentials, sheet_id: str, tab: str = "Tasks") -> None:
         if not sheet_id:
             raise ToolError(
-                "GOOGLE_SHEET_ID is not set. Add the spreadsheet ID to .env or the Settings page."
+                "GOOGLE_SHEET_ID is not set. Ask an administrator to add the spreadsheet "
+                "ID to .env or the Settings page."
             )
         self.sheet_id = sheet_id
         self.tab = tab or "Tasks"

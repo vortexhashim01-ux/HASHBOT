@@ -1,14 +1,79 @@
 # HASHBOT runs on your own machine.
 # Binding to localhost means other devices on your network cannot reach it.
-# If you ever change this to 0.0.0.0, HASHBOT_ACCESS_PASSWORD in .env is
-# mandatory, and you should put HTTPS in front of it.
+# Accounts (admin password + Google sign-in) are the primary gate.
+# HASHBOT_ACCESS_PASSWORD is now an optional extra shared lock: if you expose
+# HASHBOT to a network, set it, switch this to 0.0.0.0, and put HTTPS in front.
 
 [server]
 address = "localhost"
 port = 8501
+# Streamlit's built-in CSRF protection for widget interactions. Keep this on;
+# OAuth additionally uses a single-use state value plus PKCE.
+enableXsrfProtection = true
 
 [browser]
 gatherUsageStats = false
 
 [client]
 toolbarMode = "minimal"
+
+# ---------------------------------------------------------------------------
+# Appearance
+#
+# The reference direction is a dark app, so `base = "dark"` is set: the app is
+# dark even if the operating system is in light mode. Colours, font size and
+# radii that Streamlit can apply natively live here; anything config cannot
+# express (glass panels, the chat column, the orb, avatars) is in
+# hashbot/theme.py.
+#
+# Palette: near-black navy, white at low opacity for glass, one periwinkle
+# accent. Red is reserved for destructive actions. Body and muted text both
+# clear 4.5:1 contrast (checked in the report).
+# ---------------------------------------------------------------------------
+[theme]
+base = "dark"
+font = "sans-serif"
+baseFontSize = 15
+baseRadius = "12px"
+buttonRadius = "12px"
+showWidgetBorder = true
+paddingTop = "2rem"
+headingFontSizes = ["1.6rem", "1.25rem", "1.05rem", "1rem", "0.95rem", "0.9rem"]
+headingFontWeights = [500, 500, 500, 500, 500, 500]
+primaryColor = "#8FA8FF"
+backgroundColor = "#0A0D13"
+secondaryBackgroundColor = "#121722"
+textColor = "#EEF2FB"
+grayTextColor = "#A9B3C6"
+borderColor = "#252B38"
+codeBackgroundColor = "#11151E"
+codeTextColor = "#E6EBF5"
+linkColor = "#A9BEFF"
+linkUnderline = false
+blueColor = "#8FA8FF"
+blueBackgroundColor = "#182036"
+blueTextColor = "#C6D4FF"
+greenColor = "#5FD3A0"
+greenBackgroundColor = "#10261D"
+greenTextColor = "#B7EBD5"
+yellowColor = "#E8B65E"
+yellowBackgroundColor = "#2A2213"
+yellowTextColor = "#F4DCAE"
+redColor = "#F07A80"
+redBackgroundColor = "#2A1618"
+redTextColor = "#F6BFC2"
+grayColor = "#A9B3C6"
+grayBackgroundColor = "#1A1F2A"
+dataframeBorderColor = "#252B38"
+dataframeHeaderBackgroundColor = "#141922"
+dataframeHeaderTextColor = "#EEF2FB"
+
+[theme.sidebar]
+backgroundColor = "#0E1219"
+secondaryBackgroundColor = "#151B25"
+borderColor = "#232937"
+textColor = "#EEF2FB"
+grayTextColor = "#A9B3C6"
+primaryColor = "#8FA8FF"
+baseRadius = "12px"
+buttonRadius = "12px"

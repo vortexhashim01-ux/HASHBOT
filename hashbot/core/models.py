@@ -37,6 +37,7 @@ class AuditEntry:
     result_summary: str
     success: bool
     duration_ms: int | None
+    user_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,7 @@ class PendingAction:
     expires_at: str
     finished_at: str | None = None
     result_summary: str | None = None
+    user_id: str = ""
 
     @property
     def is_expired(self) -> bool:

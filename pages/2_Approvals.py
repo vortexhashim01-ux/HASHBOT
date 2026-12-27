@@ -10,18 +10,13 @@ from __future__ import annotations
 import streamlit as st
 
 import hashbot.ui as ui
-from hashbot.config.settings import get_settings
 from hashbot.core.approvals import ApprovalService
 from hashbot.core.timeutil import human_dt, parse_iso
 
-ui.setup_page("Approvals", "ðŸ”")
-settings = get_settings()
-if not ui.guard_password(settings):
-    st.stop()
-ctx = ui.context()
-ui.sidebar_brand()
+# Every signed-in user sees only their own approval cards (scoped repositories).
+ctx = ui.page("Approvals", "🔐")
 
-st.title("ðŸ” Approvals")
+st.title("🔐 Approvals")
 st.caption(
     "High-risk actions wait here until you approve them. Only your click runs them, "
     "and the exact details are frozen when the card is created."
@@ -40,7 +35,7 @@ def _render_action(action, *, actionable: bool) -> None:
         expires = human_dt(parse_iso(action.expires_at), ctx.settings.tz)
         st.markdown(f"**{action.tool}**")
         st.text(action.preview)
-        st.caption(f"Requested {when} Â· expires {expires} Â· status: {action.status}")
+        st.caption(f"Requested {when} · expires {expires} · status: {action.status}")
         if action.result_summary:
             st.caption(f"Result: {action.result_summary}")
         if actionable:

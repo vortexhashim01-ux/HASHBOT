@@ -10,23 +10,20 @@ import pandas as pd
 import streamlit as st
 
 import hashbot.ui as ui
-from hashbot.config.settings import get_settings
 from hashbot.core.timeutil import human_dt, parse_iso
 
-ui.setup_page("Activity Log", "ðŸ“œ")
-settings = get_settings()
-if not ui.guard_password(settings):
-    st.stop()
-ctx = ui.context()
-ui.sidebar_brand()
+# Administrator-only. The log is cross-user, but never contains passwords,
+# session tokens or Google OAuth tokens.
+ctx = ui.page("Activity Log", "📜", admin_only=True)
 
-st.title("ðŸ“œ Activity Log")
+st.title("📜 Activity Log")
 st.caption(
-    "Every tool call is recorded with its arguments summary, result summary, and whether "
-    "it succeeded. Secrets are removed before anything is written."
+    "Every tool call and security event is recorded with its arguments summary, result "
+    "summary, and whether it succeeded. Secrets are removed before anything is written."
 )
 
-entries = ctx.repos.audit.recent(limit=500)
+emails = {user.id: user.email for user in ctx.store.list_users()}
+entries = ctx.repos.audit.recent(limit=500, all_users=True)
 if not entries:
     st.info("No tool calls yet. Use the chat and this page will fill up.")
     st.stop()
@@ -49,6 +46,7 @@ st.caption(f"Showing {len(selected)} of {len(entries)} entries (newest first).")
 table = [
     {
         "Time": human_dt(parse_iso(entry.ts), ctx.settings.tz),
+        "User": emails.get(entry.user_id, entry.user_id or "legacy"),
         "Tool": entry.tool,
         "Arguments": entry.args_summary,
         "Result": entry.result_summary,
@@ -74,6 +72,6 @@ with st.expander("Data controls"):
     )
     confirm = st.checkbox("I want to clear the whole audit log", key="confirm_clear_audit")
     if st.button("Clear audit log", disabled=not confirm):
-        ctx.repos.audit.clear()
+        ctx.repos.audit.clear(all_users=True)
         st.success("Audit log cleared.")
         st.rerun()

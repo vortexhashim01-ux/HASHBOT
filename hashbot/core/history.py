@@ -124,6 +124,23 @@ def build_history(
     return trim_messages(messages, max_messages)
 
 
+def visible_text(row: StoredMessage) -> str:
+    """The text a person should read in the chat transcript.
+
+    Tool calls are deliberately left out: the chat page already shows them as a
+    separate "Used: ..." caption, and repeating them inside the bubble reads
+    like the assistant said "[used tool send_email]" out loud.
+    """
+    if row.blocks:
+        parts = [
+            str(block.get("text", ""))
+            for block in row.blocks
+            if block.get("type") == "text"
+        ]
+        return "\n".join(part for part in parts if part).strip()
+    return (row.content or "").strip()
+
+
 def text_of(row: StoredMessage) -> str:
     """Best-effort plain text of a stored message (used for summaries)."""
     if row.content:

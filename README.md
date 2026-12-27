@@ -30,6 +30,13 @@ HASHBOT runs on your computer. Secrets stay in `.env`, `credentials.json` and
 `token.json`; conversations, approvals, notes and the audit log stay in a local
 SQLite file.
 
+> **Multi-user mode.** Every account has a role. The configured administrator
+> signs in with email + password and sees the full dashboard; everyone else
+> signs in with Google and gets a USER account with Chat, Approvals, Replies and
+> Settings. Each account connects its own Google account, and every database row
+> is scoped to its owner. Setup, Google Cloud redirect URIs and the security
+> model are in **[MULTIUSER_SETUP.md](MULTIUSER_SETUP.md)**.
+
 ---
 
 ## 1. What you need
@@ -61,6 +68,8 @@ Versions were checked against PyPI on 2026-11-15 and are pinned in
 | gspread | 6.2.1 |
 | pydantic-settings | 2.16.3 |
 | python-dotenv | 1.2.4 |
+| argon2-cffi | 25.1.0 (admin password hashing) |
+| cryptography | 50.0.2 (OAuth token encryption) |
 | tzdata | 2026.6 |
 | tzlocal | 5.4.5 |
 | APScheduler | 3.11.3 (the 3.x line: `apscheduler<4`; 4.x is a pre-release with a different API) |
@@ -120,6 +129,32 @@ Get a key at **platform.claude.com -> Settings -> API keys -> Create key**. API
 billing is separate from a claude.ai subscription.
 
 </details>
+
+### Configure the administrator before first launch
+
+The app now opens on a sign-in page. Until the administrator is configured, only
+Google users can get in, and Google can never grant ADMIN.
+
+```powershell
+# Prints the .env line for an Argon2id hash (input is hidden).
+.\.venv\Scripts\python.exe -m hashbot.auth.cli hash-password
+
+# Prints a Fernet key for encrypted Google tokens.
+.\.venv\Scripts\python.exe -m hashbot.auth.cli generate-key
+```
+
+Add to `.env`:
+
+```ini
+HASHBOT_ADMIN_EMAIL=you@example.com
+HASHBOT_ADMIN_PASSWORD_HASH=$argon2id$v=19$...
+HASHBOT_PUBLIC_URL=http://localhost:8501
+HASHBOT_TOKEN_ENCRYPTION_KEY=...
+HASHBOT_SESSION_HOURS=12
+```
+
+Then start the app and use **Admin login**. Full details, Google Cloud redirect
+URIs, migration and rollback: **[MULTIUSER_SETUP.md](MULTIUSER_SETUP.md)**.
 
 ### Start the chat app
 
@@ -210,7 +245,12 @@ Google has renamed this area; you may see **Google Auth Platform** with
 > "unverified app" warning at sign-in; that is expected for your own app. You do
 > not need to submit for verification when only you use it.
 
-### 3.3 Create the Desktop OAuth client
+### 3.3 Create the OAuth client
+
+The redirect URI must match `{HASHBOT_PUBLIC_URL}/`. For local use the default is
+`http://localhost:8501/`.
+
+**Local install:**
 
 1. **Google Auth Platform -> Clients** (or **APIs & Services -> Credentials**)
    -> **Create client** / **Create credentials -> OAuth client ID**.
@@ -218,6 +258,12 @@ Google has renamed this area; you may see **Google Auth Platform** with
 3. **Download JSON**.
 4. Rename the downloaded file to `credentials.json` and put it in the project
    folder next to `app.py`.
+5. Put `HASHBOT_PUBLIC_URL=http://localhost:8501` in `.env`.
+
+**Deployment over HTTPS:** create a **Web application** client instead, add the
+exact authorised redirect URI `https://your-domain.example/` (root path, trailing
+slash), and set `HASHBOT_PUBLIC_URL=https://your-domain.example`. Full details:
+[MULTIUSER_SETUP.md](MULTIUSER_SETUP.md#4-google-cloud-oauth-client).
 
 ### 3.4 Create the task sheet
 
@@ -278,15 +324,22 @@ then:
 Everything it read and decided appears on the **Replies** page, including the
 draft it wrote. `AUTO_REPLY_MODE=approve` holds every reply;
 `AUTO_REPLY_MODE=off` stops checking. Switching `ENABLE_GMAIL_READ` on or off
-changes the requested scopes, so click **Reconnect Google** afterwards.
+changes the requested scopes, so click **Reconnect Google** on **Settings**
+afterwards.
 
 ### 3.6 First sign-in
 
-1. Start the app.
-2. Open **Environment & APIs**.
-3. Click **Reconnect Google**. A browser window opens; sign in and approve.
-4. `token.json` is created. One flow and one token cover Sheets, Calendar and
-   Gmail.
+1. Configure the administrator in `.env`: `HASHBOT_ADMIN_EMAIL` and an Argon2id
+   `HASHBOT_ADMIN_PASSWORD_HASH` (generate it with
+   `python -m hashbot.auth.cli hash-password`). See
+   [MULTIUSER_SETUP.md](MULTIUSER_SETUP.md#3-generate-the-admin-password-hash-and-encryption-key).
+2. Start the app. Use the **Admin login** tab for the admin dashboard, or
+   **Continue with Google** for a USER account.
+3. Every account connects its own Google account on **Settings -> Google
+   account**. Nothing is shared between accounts.
+4. On the first successful admin login, an existing `token.json` is imported
+   into the admin's encrypted token row, so the previous Sheets/Calendar/Gmail
+   access keeps working.
 
 ### Google scopes used (smallest possible)
 
@@ -302,8 +355,9 @@ No Drive scope, no full Gmail scope.
 * `gmail.compose` is classed by Google as a **restricted** scope. That matters
   for public apps that need verification and a security assessment. For your own
   account it works, with an "unverified app" warning at sign-in.
-* If you change scopes (for example turning on email reading), **delete
-  `token.json`** and sign in again so the new permission is granted.
+* If you change scopes (for example turning on email reading), open
+  **Settings -> Google account** and click **Reconnect Google** so the new
+  permission is granted.
 * A refresh token can also stop working if you revoke access, change your Google
   password (for Gmail scopes), or leave it unused for about six months. HASHBOT
   shows "Reconnect Google" instead of crashing.
@@ -497,24 +551,36 @@ conversation and injected into later requests.
 `hashbot.db` uses SQLite with **WAL mode** and a 5-second busy timeout, because
 the Streamlit app and the worker are two processes sharing one file.
 
-Tables: `conversations`, `messages`, `settings`, `audit_log`, `pending_actions`,
-`known_recipients`, `reminders`, `notes`, `worker_heartbeat`, `usage_daily`.
+Tables: `users`, `user_sessions`, `oauth_tokens`, `oauth_states`,
+`login_attempts`, `user_settings`, `conversations`, `messages`, `settings`,
+`audit_log`, `pending_actions`, `known_recipients`, `reminders`, `notes`,
+`worker_heartbeat`, `usage_daily`, `sent_emails`, `email_replies`.
 
-Delete `hashbot.db` to start completely fresh (this also removes approvals,
-notes and history).
+Every user-owned table stores a `user_id`; repositories filter on it for every
+read and write. The global `settings` table remains admin-only. On first admin
+login, pre-upgrade rows (`user_id = ''`) are adopted by the admin account.
+
+Delete `hashbot.db` to start completely fresh (this also removes accounts,
+approvals, notes and history).
 
 ---
 
 ## 6. Pages
 
-| Page | What it does |
-|---|---|
-| **Chat** | Streaming replies, markdown, conversation list (new/rename/delete), inline approval cards, reminder list |
-| **Tasks** | Read-only table of the sheet with status, priority, due-date and text filters |
-| **Approvals** | Pending, approved, rejected and expired actions; Approve/Reject buttons |
-| **Activity Log** | Every tool call with time, tool, arguments summary, result, success and duration; can be cleared |
-| **Environment & APIs** | Status badges, value source, masked secrets, summary line, grouped by feature, impact, per-service tests, Reconnect Google, `.env` template |
-| **Settings** | Model, timezone, working hours, event length, briefing time, history window, daily cap, my email, notes management, privacy, data controls |
+Navigation is built from the signed-in account's role. A USER never sees the
+admin-only entries, and each of those page scripts independently refuses a USER
+through `ui.page(..., admin_only=True)` - hiding a link is never the only defence.
+
+| Page | Role | What it does |
+|---|---|---|
+| **Chat** | ADMIN, USER | Streaming replies, markdown, conversation list (new/rename/delete), inline approval cards, reminder list |
+| **Tasks** | ADMIN | Read-only table of the signed-in admin's sheet with status, priority, due-date and text filters |
+| **Approvals** | ADMIN, USER | Pending, approved, rejected and expired actions for that account; Approve/Reject buttons |
+| **Activity Log** | ADMIN | Tool calls and security events across accounts, with time, user, tool, arguments summary, result, success and duration; can be cleared |
+| **Environment & APIs** | ADMIN | Status badges, value source, masked secrets, summary line, grouped by feature, impact, per-service tests, Google account panel, `.env` template |
+| **Settings** | ADMIN, USER | Admin: application-wide model/scheduler values plus the shared Google Sheet/Calendar targets and personal preferences. User: only their own timezone, hours, email, inbox access and reply preferences — never the LLM, API keys or shared Google integration values |
+| **Replies** | ADMIN, USER | Replies to that account's own sent email, what HASHBOT decided, and what it held |
+| **Users** | ADMIN | Accounts, role, status, Google connection, session counts; disable/re-enable and revoke sessions. Never shows passwords or OAuth tokens |
 
 Status badges on **Environment & APIs**:
 
@@ -589,10 +655,11 @@ tasks.
   untrusted data, and hostile email text is treated as data, never instructions,
   but it is still sent to the provider.
 * Conversations, messages, pending approvals, notes, reminders, audit entries
-  and known recipients are stored **locally** in `hashbot.db`.
-* Secrets are only in `.env`, `credentials.json` and `token.json`. They are
-  never written to the database, the audit log, or the UI. The audit log is
-  scrubbed before writing.
+  and known recipients are stored **locally** in `hashbot.db`, tagged with the
+  owning account and readable only through that account's session.
+* Secrets are only in `.env` and `credentials.json`. Google OAuth tokens are
+  additionally encrypted in `oauth_tokens`; they are never written to the audit
+  log or shown in the UI. The audit log is scrubbed before writing.
 * Nothing is sent anywhere else. There is no analytics or telemetry (Streamlit's
   usage stats are disabled in `.streamlit/config.toml`).
 
@@ -603,23 +670,45 @@ tasks.
 * **Recommended: run locally on your own machine.** HASHBOT has access to your
   Gmail and calendar; a public bot with that access is high risk.
 * The app binds to `localhost` by default.
-* If you expose it to a network, `HASHBOT_ACCESS_PASSWORD` is **mandatory**.
-  The gate compares with `hmac.compare_digest`. Use HTTPS (a reverse proxy such
-  as Caddy or nginx) and a firewall. Do not put it on the open internet.
+* Accounts are now the primary gate. The administrator is the single email in
+  `HASHBOT_ADMIN_EMAIL` with an Argon2id password hash; everyone else signs in
+  with Google and receives the USER role. Google sign-in can never grant ADMIN.
+* Sessions are server-side, database-backed and expire after
+  `HASHBOT_SESSION_HOURS`. Logout revokes the row; the admin can revoke all
+  sessions for any account and disable it. Streamlit XSRF protection is enabled;
+  OAuth uses single-use state, PKCE and a nonce.
+* Admin login is rate-limited (5 failures per email in 15 minutes, a higher
+  per-IP threshold). Failed attempts are stored as hashes, not addresses.
+* Every content query is scoped by the session's `user_id`. The role is always
+  re-read from the database; the frontend never supplies it.
+* Google tokens are encrypted with Fernet before storage and never appear in
+  logs, pages or audit summaries.
+* `HASHBOT_ACCESS_PASSWORD` is now an **optional extra** shared lock; it is not a
+  substitute for accounts. If you expose HASHBOT to a network, use HTTPS (Caddy
+  or nginx), set `HASHBOT_PUBLIC_URL` to the HTTPS URL, and keep the app behind
+  a firewall. Do not put it on the open internet.
 * If you deploy on a server, provide secrets through the host's secret store or
   environment, not by committing files. Keep `credentials.json`, `token.json`,
-  `.env` and `*.db*` out of version control (already in `.gitignore`).
-* The password gate is a single shared password with no rate limiting or session
-  expiry. It is a basic lock, not multi-user authentication.
-* Smallest Google scopes only. Turn off email reading unless you need it.
+  `.env`, `.hashbot_token_key` and `*.db*` out of version control (already in
+  `.gitignore`).
+* Smallest Google scopes only. Login asks for identity; Sheets, Calendar, Gmail
+  and inbox reading are opt-in per user, and reading is off by default.
 * Never enable `unsafe_allow_html` for model, email, sheet or calendar text;
   HASHBOT uses normal `st.markdown` for that content.
+
+See **[MULTIUSER_SETUP.md](MULTIUSER_SETUP.md)** for the full threat model,
+environment variables, Google Cloud redirect URIs and the migration/rollback
+procedure.
 
 ---
 
 ## 10. Known limitations
 
-* Single user, single machine. No accounts, no roles, no multi-tenant storage.
+* Each account is separate. There is no cross-account task view in the admin
+  dashboard; the admin sees account metadata and scrubbed activity summaries,
+  not another user's chats, notes, sheets or email. Admin and user sessions use
+  the same code path, so an admin who wants to use Google tools connects their
+  own Google account like everyone else.
 * Two providers are implemented: **Google Gemini** (default, free tier) and
   Anthropic/Claude (optional). `LLMClient` is a small interface, so a third
   provider can be added without touching the orchestrator.
@@ -656,12 +745,12 @@ tasks.
 | Gemini says "free tier is rate-limiting you" | You hit a free-tier quota. Wait a minute, or lower `DAILY_MESSAGE_CAP` |
 | Gemini times out or says its servers are busy | Full Flash models are slow at peak times on the free tier. Set `GEMINI_MODEL=gemini-3.5-flash-lite`, then **Reload .env** |
 | Nothing chats after editing `.env` | The app reads `.env` at start: click **Reload .env** in the sidebar or restart Streamlit |
-| `invalid_grant` / "Reconnect Google" | Token expired or was revoked. For External apps in **Testing**, refresh tokens expire after 7 days. Switch publishing status to **In production** in the Google Auth Platform **Audience** section, delete `token.json`, and click **Reconnect Google** |
+| `invalid_grant` / "Reconnect Google" | Token expired or was revoked. For External apps in **Testing**, refresh tokens expire after 7 days. Switch publishing status to **In production** in the Google Auth Platform **Audience** section, then use **Disconnect Google -> Connect Google** on Settings |
 | Google sign-in shows "unverified app" | Expected for your own app. Click **Advanced -> Go to HASHBOT** |
-| Sheets test fails with 404 | Wrong `GOOGLE_SHEET_ID` or tab name |
+| Sheets test fails with 404 | Wrong `GOOGLE_SHEET_ID` or tab name for that account |
 | Sheets test fails with 403 | The signed-in Google account cannot edit that spreadsheet |
 | Gmail test says "set my email address" | `gmail.compose` cannot always read the profile. Set `MY_EMAIL_ADDRESS` in Settings |
-| Turning on email reading does nothing | Delete `token.json` and reconnect so the `gmail.readonly` scope is granted |
+| Turning on email reading does nothing | Open Settings, tick **Allow HASHBOT to read my inbox**, then click **Reconnect Google** so `gmail.readonly` is granted |
 | "No time zone found" on Windows | `tzdata` is missing; reinstall from `requirements.txt` |
 | Worker heartbeat is stale | The worker is not running, or it crashed. Start `python -m hashbot.worker` and check its terminal |
 | Approve says "already being handled" | Another tab/click already claimed it; that is the double-run protection working |
@@ -679,6 +768,34 @@ tasks.
 
 Start with only the Gemini key, then add Google. (Every chat item below also
 holds if you switch `LLM_PROVIDER=anthropic`.)
+
+### Accounts and roles
+
+- [ ] Opening HASHBOT signed out shows the HASHBOT logo, **Continue with Google**
+      and an **Admin login** tab (no dashboard content, no data)
+- [ ] Admin login with the configured email and correct password opens the
+      ADMIN dashboard and the sidebar shows **Role: ADMIN**
+- [ ] Wrong admin password shows "The email or password is incorrect", stays on
+      the sign-in page, and repeated failures are throttled
+- [ ] **Continue with Google** with a non-admin address creates an account and
+      the sidebar shows **Role: USER** with only Chat, Approvals, Replies, Settings
+- [ ] **Continue with Google** using the configured admin address is refused and
+      told to use Admin login
+- [ ] As a USER, opening the Tasks, Activity Log, Environment & APIs or Users URL
+      directly shows "Administrator access is required for this page."
+- [ ] **Log out** ends the session; the same browser cannot go back to a page
+- [ ] The admin's Users page lists accounts, roles, status and Google connection,
+      never passwords or tokens; disable/revoke-session work
+
+### Isolation
+
+- [ ] Two different Google users each see only their own conversations, notes,
+      approvals and replies
+- [ ] Each user connects a different Google account on Settings, and the account
+      email shown matches the signed-in HASHBOT account
+- [ ] Disconnecting Google turns off Google tools for that user only; the other
+      user keeps working
+- [ ] A USER cannot see the admin's legacy chats or task sheet
 
 ### Foundation and configuration
 
@@ -699,7 +816,7 @@ holds if you switch `LLM_PROVIDER=anthropic`.)
 
 ### Google and tasks
 
-- [ ] First **Reconnect Google** opens the browser and creates `token.json`
+- [ ] First **Connect Google** on Settings opens the browser and stores an encrypted per-user token (no token appears in the UI)
 - [ ] "Add a task: send invoice, due this Friday, high priority" creates the right row
 - [ ] "What's on my plate this week?" lists the right tasks
 - [ ] "Mark send invoice as done" updates the right row even after sorting the sheet by hand
@@ -785,19 +902,28 @@ holds if you switch `LLM_PROVIDER=anthropic`.)
 
 ```
 HASHBOT/
-├─ app.py                      Chat page (Streamlit entry point)
+├─ app.py                      Auth router: sign-in, OAuth callback, role-based navigation
 ├─ assets/                     Logo and favicon (transparent PNGs)
-├─ pages/                      Tasks, Approvals, Activity Log, Env & APIs, Settings
+├─ pages/                      Chat, Tasks, Approvals, Activity Log, Env & APIs, Settings,
+│                              Replies, Users (each page repeats its server-side guard)
 ├─ hashbot/
-│  ├─ app_context.py           Wires settings, DB, LLM, lazy Google clients, tools
+│  ├─ app_context.py           Per-user settings, DB, LLM, lazy Google clients, tools
 │  ├─ doctor.py                python -m hashbot.doctor
-│  ├─ ui.py                    Shared Streamlit helpers and password gate
+│  ├─ ui.py                    Page guard/RBAC, sidebar account, Google panel
+│  ├─ auth/
+│  │  ├─ service.py            Admin/Google login, sessions, throttling, admin actions
+│  │  ├─ store.py              users, sessions, OAuth tokens/states, user settings
+│  │  ├─ passwords.py          Argon2id hashing and constant-time fallback
+│  │  ├─ crypto.py             Fernet encryption for OAuth tokens
+│  │  ├─ policy.py             Allowed pages per role (single source of truth)
+│  │  ├─ web.py                Sign-in page and OAuth callback handling
+│  │  └─ cli.py                hash-password / generate-key
 │  ├─ config/
 │  │  ├─ settings.py           Precedence: Settings page > .env > default
 │  │  └─ api_registry.py       One typed registry of every setting
 │  ├─ core/
 │  │  ├─ orchestrator.py       Hand-written tool loop
-│  │  ├─ approvals.py          Code-enforced HIGH-risk gate
+│  │  ├─ approvals.py          Code-enforced HIGH-risk gate (per-user dedupe)
 │  │  ├─ history.py            Trimming that never splits tool pairs
 │  │  ├─ scheduling.py         Free-slot calculation
 │  │  ├─ health.py             Status rows and connection tests
@@ -811,7 +937,8 @@ HASHBOT/
 │  │  ├─ anthropic_client.py   Streaming Claude implementation (optional)
 │  │  └─ prompts.py            System prompt with injected context and notes
 │  ├─ google/
-│  │  ├─ auth.py               One OAuth flow, one token, invalid_grant handling
+│  │  ├─ oauth.py              Per-user OAuth 2.0 (PKCE/state), encrypted tokens, revoke
+│  │  ├─ auth.py               Legacy file-token helper (doctor + one-time migration)
 │  │  ├─ sheets.py             Batched reads, ID-based rows, 5s cache
 │  │  ├─ calendar_api.py       Events, free/busy
 │  │  └─ gmail_api.py          Drafts, send, optional search/read
@@ -820,17 +947,19 @@ HASHBOT/
 │  │  ├─ tasks.py, calendar.py, gmail.py, reminders.py, notes.py
 │  │  └─ common.py             Shared validation and task resolution
 │  ├─ db/
-│  │  ├─ schema.py             SQLite schema, WAL, busy timeout
-│  │  └─ repositories.py       All SQL, grouped by table
+│  │  ├─ schema.py             Multi-user schema, idempotent migration, WAL
+│  │  └─ repositories.py       All SQL, user-scoped, grouped by table
 │  └─ worker/
 │     ├─ __main__.py           python -m hashbot.worker (APScheduler 3.x)
-│     └─ jobs.py               Briefing, reminders, heartbeat
-├─ tests/                      95 tests: approvals, history, time, slots, secrets, email, settings, Gemini, logo assets, worker
+│     └─ jobs.py               Per-user briefing, reminders, reply checks
+├─ tests/                      Auth, isolation, approvals, history, time, slots, secrets,
+│                              email, settings, Gemini, logo assets, worker
 ├─ .env.example                Commented template (copy to .env)
-├─ .streamlit/config.toml      localhost-only binding, no telemetry
+├─ MULTIUSER_SETUP.md          Roles, env vars, Google Cloud, migration, security model
+├─ .streamlit/config.toml      localhost-only binding, XSRF, no telemetry
 ├─ pyproject.toml              ruff and pytest configuration
 └─ requirements.txt            Pinned versions
 ```
 
-Secrets are **not** in this tree except your local `.env`, `credentials.json`
-and `token.json`, all of which are gitignored.
+Secrets are **not** in this tree except your local `.env`, `credentials.json`,
+`token.json` and `.hashbot_token_key`, all of which are gitignored.

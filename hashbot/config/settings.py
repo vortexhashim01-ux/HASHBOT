@@ -52,6 +52,28 @@ OVERRIDABLE_KEYS: frozenset[str] = frozenset(
     }
 )
 
+#: Keys a normal USER may save as personal preferences. Everything else in
+#: ``OVERRIDABLE_KEYS`` is application-wide integration or system configuration
+#: (sheet/calendar targets, LLM provider/model and limits, scheduler, timeouts)
+#: and is reserved for ADMIN.
+USER_OVERRIDABLE_KEYS: frozenset[str] = frozenset(
+    {
+        "TIMEZONE",
+        "WORK_START",
+        "WORK_END",
+        "DEFAULT_EVENT_MINUTES",
+        "MY_EMAIL_ADDRESS",
+        "ENABLE_GMAIL_READ",
+        "AUTO_REPLY_MODE",
+        "AUTO_REPLY_DAILY_CAP",
+        "AUTO_REPLY_INTERVAL_MINUTES",
+        "AUTO_REPLY_LOOKBACK_DAYS",
+    }
+)
+
+#: Application-wide settings that only an ADMIN may read or save.
+ADMIN_ONLY_SETTING_KEYS: frozenset[str] = OVERRIDABLE_KEYS - USER_OVERRIDABLE_KEYS
+
 
 class EnvSettings(BaseSettings):
     """Environment/.env layer, validated by pydantic."""
@@ -98,6 +120,15 @@ class EnvSettings(BaseSettings):
     daily_briefing_time: str = "08:30"
 
     hashbot_access_password: str = ""
+
+    # Multi-user authentication. Only read from the environment/.env, never
+    # from the SQLite settings table.
+    hashbot_admin_email: str = ""
+    hashbot_admin_password_hash: str = ""
+    hashbot_admin_password: str = ""
+    hashbot_public_url: str = ""
+    hashbot_token_encryption_key: str = ""
+    hashbot_session_hours: int = 12
 
     tool_timeout_seconds: int = 45
     llm_timeout_seconds: int = 120
@@ -199,6 +230,49 @@ class Settings:
     @property
     def access_password(self) -> str:
         return self.env.hashbot_access_password.strip()
+
+    # ---------------------------------------------------------- authentication
+    @property
+    def admin_email(self) -> str:
+        return self.env.hashbot_admin_email.strip().lower()
+
+    @property
+    def admin_password_hash(self) -> str:
+        return self.env.hashbot_admin_password_hash.strip()
+
+    @property
+    def admin_password(self) -> str:
+        """Optional plaintext convenience value; never stored or displayed."""
+        return self.env.hashbot_admin_password
+
+    @property
+    def admin_configured(self) -> bool:
+        return bool(self.admin_email and (self.admin_password_hash or self.admin_password))
+
+    @property
+    def public_url(self) -> str:
+        return self.env.hashbot_public_url.strip()
+
+    @property
+    def token_encryption_key(self) -> str:
+        return self.env.hashbot_token_encryption_key.strip()
+
+    @property
+    def session_hours(self) -> int:
+        hours = self.env.hashbot_session_hours
+        return hours if 1 <= hours <= 24 * 30 else 12
+
+    def with_overrides(self, extra: dict[str, str]) -> "Settings":
+        """A copy with this user's preferences layered over the global ones."""
+        if not extra:
+            return self
+        merged = dict(self.overrides)
+        merged.update({key: str(value) for key, value in extra.items()})
+        return Settings(
+            env=self.env,
+            overrides=merged,
+            env_file_values=self.env_file_values,
+        )
 
     # ------------------------------------------------------------ typed views
     @property

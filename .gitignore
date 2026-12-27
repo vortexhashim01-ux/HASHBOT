@@ -18,6 +18,9 @@ __pycache__/
 # Streamlit local secrets, if ever used
 .streamlit/secrets.toml
 
+# Auto-generated OAuth token encryption key (prefer the env variable)
+.hashbot_token_key
+
 # OS noise
 .DS_Store
 Thumbs.db

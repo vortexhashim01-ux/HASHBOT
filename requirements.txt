@@ -19,6 +19,10 @@ gspread==6.2.1
 pydantic-settings==2.16.3
 python-dotenv==1.2.4
 
+# ---- Authentication / token encryption ----
+argon2-cffi==25.1.0
+cryptography==50.0.2
+
 # ---- Time zones (Windows has no tz database) ----
 tzdata==2026.6
 tzlocal==5.4.5

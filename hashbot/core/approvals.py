@@ -31,9 +31,11 @@ class ExecutionResult:
     status: str
 
 
-def _dedupe_hash(tool: str, arguments: dict) -> str:
+def _dedupe_hash(user_id: str, tool: str, arguments: dict) -> str:
+    # The user id is part of the hash so two users may queue identical actions
+    # independently, and neither can be handed the other's approval card.
     payload = json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.sha256(f"{tool}\n{payload}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{user_id}\n{tool}\n{payload}".encode("utf-8")).hexdigest()
 
 
 class ApprovalService:
@@ -68,7 +70,7 @@ class ApprovalService:
             arguments=frozen,
             preview=preview,
             risk="HIGH",
-            dedupe_hash=_dedupe_hash(tool, frozen),
+            dedupe_hash=_dedupe_hash(self.repos.user_id, tool, frozen),
             conversation_id=conversation_id,
             expires_at=expires,
         )

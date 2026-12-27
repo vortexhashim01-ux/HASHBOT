@@ -12,29 +12,24 @@ from datetime import date, datetime, timedelta
 import streamlit as st
 
 import hashbot.ui as ui
-from hashbot.config.settings import get_settings
 from hashbot.tools.common import is_done
 from hashbot.tools.errors import ToolError
 
-ui.setup_page("Tasks", "âœ…")
-settings = get_settings()
-if not ui.guard_password(settings):
-    st.stop()
-ctx = ui.context()
-ui.sidebar_brand()
+# Administrator-only, enforced on the server for every rerun.
+ctx = ui.page("Tasks", "✅", admin_only=True)
 
-st.title("âœ… Tasks")
+st.title("✅ Tasks")
 st.caption(
     "This is a read-only view of your Google Sheet. Ask HASHBOT in the chat to add, "
     "change or delete tasks."
 )
 
-if not ctx.settings.sheets_configured:
+if not ctx.sheets_configured:
     st.info(
-        "Tasks are not set up yet.\n\n"
-        "1. Save your Google OAuth file as `credentials.json` in this folder.\n"
-        "2. Put your spreadsheet ID in `GOOGLE_SHEET_ID` (or on the Settings page).\n"
-        "3. Open **Environment & APIs** and click **Reconnect Google**."
+        "Tasks are not set up for this account yet.\n\n"
+        "1. Save your Google OAuth client as `credentials.json` in the app folder.\n"
+        "2. Connect Google on **Settings** and grant the Sheets permission.\n"
+        "3. Put your spreadsheet ID on **Settings** (each user has their own sheet)."
     )
     st.stop()
 

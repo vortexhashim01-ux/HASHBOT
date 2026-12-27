@@ -215,17 +215,34 @@ def check_google_credentials(settings: Settings) -> ServiceCheck:
     return ServiceCheck("Google credentials", ok, message, configured=ok)
 
 
-def check_google_token(settings: Settings) -> ServiceCheck:
+def check_google_token(settings: Settings, ctx=None) -> ServiceCheck:  # noqa: ANN001
+    if ctx is not None and getattr(ctx, "user_auth", None) is not None:
+        ok, message = ctx.user_auth.token_status()
+        return ServiceCheck("Google login", ok, message, configured=ctx.google_connected)
     ok, message = _auth(settings).token_status()
     return ServiceCheck("Google login", ok, message, configured=settings.credentials_path.exists())
 
 
-def check_sheets(settings: Settings) -> ServiceCheck:
-    if not settings.sheets_configured:
-        return ServiceCheck(
-            "Sheets", False, "Not set up yet (credentials or GOOGLE_SHEET_ID missing).", configured=False
-        )
-    try:
+def check_sheets(settings: Settings, ctx=None) -> ServiceCheck:  # noqa: ANN001
+    if ctx is not None:
+        if not ctx.sheets_configured:
+            return ServiceCheck(
+                "Sheets",
+                False,
+                "This account has not connected Google Sheets, or no sheet ID is set.",
+                configured=False,
+            )
+        client = ctx.sheets()
+        if client is None:
+            return ServiceCheck("Sheets", False, ctx.google_error or "Sheets is unavailable.")
+    else:
+        if not settings.sheets_configured:
+            return ServiceCheck(
+                "Sheets",
+                False,
+                "Not set up yet (credentials or GOOGLE_SHEET_ID missing).",
+                configured=False,
+            )
         from hashbot.google.sheets import SheetsClient
 
         client = SheetsClient(
@@ -233,16 +250,25 @@ def check_sheets(settings: Settings) -> ServiceCheck:
             sheet_id=settings.google_sheet_id,
             tab=settings.google_sheet_tab,
         )
+    try:
         header = client.ensure_header()
         return ServiceCheck("Sheets", True, "Read the header row: " + " | ".join(header[:6]) + " ...")
     except Exception as exc:  # noqa: BLE001
         return ServiceCheck("Sheets", False, f"Could not read the sheet: {getattr(exc, 'message', exc)}")
 
 
-def check_calendar(settings: Settings) -> ServiceCheck:
-    if not settings.calendar_configured:
-        return ServiceCheck("Calendar", False, "Not set up yet.", configured=False)
-    try:
+def check_calendar(settings: Settings, ctx=None) -> ServiceCheck:  # noqa: ANN001
+    if ctx is not None:
+        if not ctx.calendar_configured:
+            return ServiceCheck(
+                "Calendar", False, "This account has not connected Google Calendar.", configured=False
+            )
+        client = ctx.calendar()
+        if client is None:
+            return ServiceCheck("Calendar", False, ctx.google_error or "Calendar is unavailable.")
+    else:
+        if not settings.calendar_configured:
+            return ServiceCheck("Calendar", False, "Not set up yet.", configured=False)
         from hashbot.google.calendar_api import CalendarClient
 
         client = CalendarClient(
@@ -250,6 +276,7 @@ def check_calendar(settings: Settings) -> ServiceCheck:
             calendar_id=settings.google_calendar_id,
             timezone_name=str(settings.tz),
         )
+    try:
         now = datetime.now(settings.tz)
         events = client.list_events(now, now + timedelta(days=1))
         return ServiceCheck("Calendar", True, f"Can list events ({len(events)} in the next 24h).")
@@ -259,13 +286,22 @@ def check_calendar(settings: Settings) -> ServiceCheck:
         )
 
 
-def check_gmail(settings: Settings) -> ServiceCheck:
-    if not settings.gmail_configured:
-        return ServiceCheck("Gmail", False, "Not set up yet.", configured=False)
-    try:
+def check_gmail(settings: Settings, ctx=None) -> ServiceCheck:  # noqa: ANN001
+    if ctx is not None:
+        if not ctx.gmail_configured:
+            return ServiceCheck(
+                "Gmail", False, "This account has not connected Gmail.", configured=False
+            )
+        client = ctx.gmail()
+        if client is None:
+            return ServiceCheck("Gmail", False, ctx.google_error or "Gmail is unavailable.")
+    else:
+        if not settings.gmail_configured:
+            return ServiceCheck("Gmail", False, "Not set up yet.", configured=False)
         from hashbot.google.gmail_api import GmailClient
 
         client = GmailClient(_auth(settings).load_credentials())
+    try:
         try:
             address = client.profile_email()
             return ServiceCheck("Gmail", True, f"Connected as {address}.")

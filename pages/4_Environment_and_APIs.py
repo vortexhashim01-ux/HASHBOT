@@ -15,7 +15,6 @@ from hashbot.config.api_registry import (
     entries_for_category,
     env_template,
 )
-from hashbot.config.settings import get_settings
 from hashbot.core.health import (
     check_calendar,
     check_database,
@@ -30,16 +29,12 @@ from hashbot.core.health import (
     summary_line,
     validation_errors,
 )
-from hashbot.tools.errors import ToolError
 
-ui.setup_page("Environment & APIs", "ðŸ”‘")
-settings = get_settings()
-if not ui.guard_password(settings):
-    st.stop()
-ctx = ui.context()
-ui.sidebar_brand()
+# Administrator-only: configuration, API keys and connection tests.
+ctx = ui.page("Environment & APIs", "🔑", admin_only=True)
+settings = ctx.settings
 
-st.title("ðŸ”‘ Environment & APIs")
+st.title("🔑 Environment & APIs")
 st.caption(
     "Which settings HASHBOT needs, which are filled, and where each value comes from. "
     "Secrets are always masked."
@@ -51,10 +46,10 @@ errors = validation_errors(settings)
 st.info(summary_line(rows, settings))
 
 BADGES = {
-    "filled": "ðŸŸ¢ Filled",
-    "missing_required": "ðŸ”´ Missing, required",
-    "missing_optional": "âšª Missing, optional",
-    "default": "ðŸ”µ Using default",
+    "filled": "🟢 Filled",
+    "missing_required": "🔴 Missing, required",
+    "missing_optional": "⚪ Missing, optional",
+    "default": "🔵 Using default",
 }
 
 for category in CATEGORY_ORDER:
@@ -69,9 +64,9 @@ for category in CATEGORY_ORDER:
                 {
                     "Status": BADGES[row.status],
                     "Variable": info.key,
-                    "Value": row.display or "â€”",
+                    "Value": row.display or "—",
                     "Source": row.source,
-                    "Required for": info.required_for or "â€”",
+                    "Required for": info.required_for or "—",
                     "What it's for": info.purpose,
                     "Where to get it": info.get_it_from,
                     "Cost / free tier": info.cost_or_free_tier,
@@ -90,15 +85,18 @@ st.caption(
 )
 
 CHECKS = [
-    (f"LLM ({'Gemini' if settings.llm_provider == 'gemini' else 'Claude'})", check_llm),
-    ("Database", check_database),
-    ("Timezone", check_timezone),
-    ("Google credentials", check_google_credentials),
-    ("Google login", check_google_token),
-    ("Sheets", check_sheets),
-    ("Calendar", check_calendar),
-    ("Gmail", check_gmail),
-    ("Scheduler worker", check_worker),
+    (
+        f"LLM ({'Gemini' if settings.llm_provider == 'gemini' else 'Claude'})",
+        lambda: check_llm(settings),
+    ),
+    ("Database", lambda: check_database(settings)),
+    ("Timezone", lambda: check_timezone(settings)),
+    ("Google credentials", lambda: check_google_credentials(settings)),
+    ("Google login", lambda: check_google_token(settings, ctx=ctx)),
+    ("Sheets", lambda: check_sheets(settings, ctx=ctx)),
+    ("Calendar", lambda: check_calendar(settings, ctx=ctx)),
+    ("Gmail", lambda: check_gmail(settings, ctx=ctx)),
+    ("Scheduler worker", lambda: check_worker(settings)),
 ]
 
 if "env_test_results" not in st.session_state:
@@ -110,7 +108,7 @@ for index, (label, func) in enumerate(CHECKS):
         if st.button(f"Test: {label}", width="stretch", key=f"test_{label}"):
             with st.spinner(f"Testing {label}..."):
                 try:
-                    result = func(settings)
+                    result = func()
                 except Exception as exc:  # noqa: BLE001 - show a friendly reason
                     result = None
                     st.session_state["env_test_results"][label] = (False, str(exc)[:300])
@@ -125,40 +123,13 @@ for label, (ok, message) in results.items():
         st.warning(f"{label}: {message}")
 
 st.divider()
-st.subheader("Google")
+st.subheader("Your Google account")
 st.caption(
-    "One OAuth flow and one `token.json` cover Sheets, Calendar and Gmail. "
-    "If you change scopes (for example by turning on email reading), delete the token "
-    "and sign in again."
+    "Each account connects its own Google login. Tokens are encrypted in the database and "
+    "never shown here or in the activity log. Existing `token.json` logins are imported for "
+    "the admin on first admin sign-in."
 )
-
-gcol1, gcol2 = st.columns(2)
-with gcol1:
-    if st.button("Reconnect Google", type="primary", width="stretch"):
-        if not ctx.settings.credentials_path.exists():
-            st.error(
-                f"{ctx.settings.credentials_path.name} is missing. Download the OAuth client "
-                "JSON from Google Cloud and save it in this folder first."
-            )
-        else:
-            try:
-                with st.spinner("Opening your browser for Google sign-in..."):
-                    ctx.google_auth().connect()
-                st.success("Google connected. token.json saved.")
-                ui.reload_settings()
-                st.rerun()
-            except ToolError as exc:
-                st.error(exc.message)
-            except Exception as exc:  # noqa: BLE001
-                st.error(f"Google sign-in failed: {str(exc)[:300]}")
-with gcol2:
-    confirm_forget = st.checkbox(
-        "I want to forget the saved Google login", key="confirm_forget_google"
-    )
-    if st.button("Delete token.json", disabled=not confirm_forget, width="stretch"):
-        ctx.google_auth().disconnect()
-        st.success("token.json deleted. Click Reconnect Google to sign in again.")
-        st.rerun()
+ui.google_account_panel(ctx)
 
 st.divider()
 st.subheader("Secrets and templates")
