@@ -263,24 +263,27 @@ def check_calendar(settings: Settings, ctx=None) -> ServiceCheck:  # noqa: ANN00
             return ServiceCheck(
                 "Calendar", False, "This account has not connected Google Calendar.", configured=False
             )
-        client = ctx.calendar()
-        if client is None:
-            return ServiceCheck("Calendar", False, ctx.google_error or "Calendar is unavailable.")
-    else:
-        if not settings.calendar_configured:
-            return ServiceCheck("Calendar", False, "Not set up yet.", configured=False)
-        from hashbot.google.calendar_api import CalendarClient
-
-        client = CalendarClient(
-            _auth(settings).load_credentials(),
-            calendar_id=settings.google_calendar_id,
-            timezone_name=str(settings.tz),
-        )
+    elif not settings.calendar_configured:
+        return ServiceCheck("Calendar", False, "Not set up yet.", configured=False)
     try:
+        if ctx is not None:
+            client = ctx.calendar()
+            if client is None:
+                return ServiceCheck(
+                    "Calendar", False, ctx.google_error or "Calendar is unavailable."
+                )
+        else:
+            from hashbot.google.calendar_api import CalendarClient
+
+            client = CalendarClient(
+                _auth(settings).load_credentials(),
+                calendar_id=settings.google_calendar_id,
+                timezone_name=str(settings.tz),
+            )
         now = datetime.now(settings.tz)
         events = client.list_events(now, now + timedelta(days=1))
         return ServiceCheck("Calendar", True, f"Can list events ({len(events)} in the next 24h).")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - includes "Reconnect Google" (expired token)
         return ServiceCheck(
             "Calendar", False, f"Could not list events: {getattr(exc, 'message', exc)}"
         )
