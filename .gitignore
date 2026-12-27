@@ -2,11 +2,16 @@
 .env
 credentials.json
 token.json
+.hashbot_token_key
 
 # Local database (and its write-ahead log files)
 *.db
 *.db-wal
 *.db-shm
+
+# Launcher runtime state (PID file and logs)
+.hashbot/
+*.log
 
 # Python
 .venv/
@@ -18,13 +23,6 @@ __pycache__/
 # Streamlit local secrets, if ever used
 .streamlit/secrets.toml
 
-# Auto-generated OAuth token encryption key (prefer the env variable)
-.hashbot_token_key
-
 # OS noise
 .DS_Store
 Thumbs.db
-
-# Secrets stay out of git. The template .env.example is committed on purpose.
-.env
-

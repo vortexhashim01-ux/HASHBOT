@@ -295,16 +295,17 @@ def check_gmail(settings: Settings, ctx=None) -> ServiceCheck:  # noqa: ANN001
             return ServiceCheck(
                 "Gmail", False, "This account has not connected Gmail.", configured=False
             )
-        client = ctx.gmail()
-        if client is None:
-            return ServiceCheck("Gmail", False, ctx.google_error or "Gmail is unavailable.")
-    else:
-        if not settings.gmail_configured:
-            return ServiceCheck("Gmail", False, "Not set up yet.", configured=False)
-        from hashbot.google.gmail_api import GmailClient
-
-        client = GmailClient(_auth(settings).load_credentials())
+    elif not settings.gmail_configured:
+        return ServiceCheck("Gmail", False, "Not set up yet.", configured=False)
     try:
+        if ctx is not None:
+            client = ctx.gmail()
+            if client is None:
+                return ServiceCheck("Gmail", False, ctx.google_error or "Gmail is unavailable.")
+        else:
+            from hashbot.google.gmail_api import GmailClient
+
+            client = GmailClient(_auth(settings).load_credentials())
         try:
             address = client.profile_email()
             return ServiceCheck("Gmail", True, f"Connected as {address}.")
