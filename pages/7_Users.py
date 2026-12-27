@@ -13,15 +13,15 @@ import streamlit as st
 import hashbot.ui as ui
 from hashbot.core.timeutil import human_dt, parse_iso
 
-ctx = ui.page("Users", "👥", admin_only=True)
+ctx = ui.page("Users", "👥", page_key="users", admin_only=True)
 auth = ui.auth_service()
 admin = ctx.user
 
 st.title("👥 Users")
 st.caption(
-    "Accounts are created by Google sign-in with the USER role. Admin access is granted "
-    "only by the configured admin email and password. Secrets and Google tokens are never "
-    "shown here."
+    "Accounts are created by email + password sign-up or Google sign-in, always with the "
+    "USER role. ADMIN access belongs only to the single administrator configured in `.env`. "
+    "Secrets, personal API keys and Google tokens are never shown here."
 )
 
 users = auth.list_users()
@@ -35,7 +35,10 @@ metrics[2].metric("Google connected", sum(1 for item in connected.values() if it
 metrics[3].metric("Disabled", sum(1 for user in users if not user.is_active))
 
 if not users:
-    st.info("No accounts yet. Sign in with Google or the admin form to create the first one.")
+    st.info(
+        "No accounts yet. New people sign up on the sign-in page with email + password "
+        "(or Google, when configured) and receive the USER role."
+    )
     st.stop()
 
 table = [
@@ -93,8 +96,37 @@ with revoke_col:
             st.error(f"Could not revoke sessions: {str(exc)[:200]}")
 
 st.divider()
+st.subheader("Remove an account")
 st.caption(
-    "Privacy: the admin can see account metadata and security events, but not another "
-    "account's chats, notes, emails, Google Sheets or Google OAuth tokens. Those records "
-    "are isolated by user_id and only the owner's session can read them."
+    "Removing an account permanently deletes its sign-in, sessions, personal API keys and "
+    "usage records, chats, approvals, notes, reminders and Google connection. It cannot be "
+    "undone, and the administrator account can never be removed."
+)
+if target.is_admin or (
+    ctx.settings.admin_email and target.email.strip().lower() == ctx.settings.admin_email
+):
+    st.info("The administrator account cannot be removed from this screen.")
+else:
+    confirm_remove = st.checkbox(
+        f"I understand this permanently deletes {target.email} and all of its data",
+        key=f"confirm_delete_user_{target.id}",
+    )
+    if st.button(
+        "Remove this account permanently",
+        disabled=not confirm_remove,
+        key=f"delete_user_button_{target.id}",
+    ):
+        try:
+            auth.delete_user(actor=admin, user_id=target.id)
+            st.success(f"{target.email} and all of its data were removed.")
+            st.rerun()
+        except Exception as exc:  # noqa: BLE001 - AuthError carries a safe message
+            st.error(getattr(exc, "message", f"Could not remove the account: {exc}"))
+
+st.divider()
+st.caption(
+    "Privacy: the admin can see account metadata, key connection status (never key values "
+    "or hints) and security events, but not another account's chats, notes, emails, Google "
+    "Sheets, personal API keys or Google OAuth tokens. Those records are isolated by "
+    "user_id and only the owner's session can read them."
 )

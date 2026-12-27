@@ -14,7 +14,7 @@ from hashbot.core.approvals import ApprovalService
 from hashbot.core.timeutil import human_dt, parse_iso
 
 # Every signed-in user sees only their own approval cards (scoped repositories).
-ctx = ui.page("Approvals", "🔐")
+ctx = ui.page("Approvals", "🔐", page_key="approvals")
 
 st.title("🔐 Approvals")
 st.caption(

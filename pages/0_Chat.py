@@ -22,7 +22,7 @@ from hashbot.core.history import visible_text
 from hashbot.core.orchestrator import Orchestrator
 from hashbot.llm.client import LLMError
 
-ctx = ui.page("Chat")
+ctx = ui.page("Chat", "💬", page_key="chat")
 settings = ctx.settings
 
 
@@ -42,8 +42,9 @@ def _ensure_conversation(ctx: ui.AppContext) -> str:
 
 def _sidebar(ctx: ui.AppContext, conversation_id: str) -> None:
     with st.sidebar:
-        if not ctx.has_llm_key():
-            st.error("No API key: chat is disabled.")
+        credential = ctx.credential_info()
+        if not credential["configured"]:
+            st.error("No API key: chat is disabled. Open My API Configuration.")
 
         if st.button(
             "New chat",
@@ -115,7 +116,13 @@ def _sidebar(ctx: ui.AppContext, conversation_id: str) -> None:
         ui.reminder_list(ctx)
 
         st.divider()
-        st.caption(f"Model: {settings.llm_model} ({settings.llm_provider})")
+        if credential["configured"]:
+            st.caption(
+                f"Model: {credential['model']} ({credential['provider_name']})"
+            )
+            st.caption(f"Key: {credential['key_source_label']}")
+        else:
+            st.caption(f"Model provider: {credential['selected_provider_name']}")
         st.caption(f"Timezone: {settings.tz}")
 
 
@@ -255,9 +262,12 @@ caption = (
 st.title("HASHBOT")
 st.caption(caption)
 ui.mark_chat_page()
-if not ctx.has_llm_key():
-    ui.llm_missing_banner(settings.llm_provider)
+credential = ctx.credential_info()
+if not credential["configured"]:
+    ui.llm_missing_banner(ctx)
     st.stop()
+if credential["fallback_note"]:
+    st.info(credential["fallback_note"])
 
 for message in st.session_state.pop("hashbot_flash", []):
     st.info(message)

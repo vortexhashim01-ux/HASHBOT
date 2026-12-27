@@ -15,21 +15,23 @@ import hashbot.ui as ui
 from hashbot.tools.common import is_done
 from hashbot.tools.errors import ToolError
 
-# Administrator-only, enforced on the server for every rerun.
-ctx = ui.page("Tasks", "✅", admin_only=True)
+# Available to both roles. Each account reads the sheet through its own Google
+# connection; the destination spreadsheet is chosen by the administrator.
+ctx = ui.page("Tasks", "✅", page_key="tasks")
 
 st.title("✅ Tasks")
 st.caption(
-    "This is a read-only view of your Google Sheet. Ask HASHBOT in the chat to add, "
-    "change or delete tasks."
+    "This is a read-only view of the task sheet through your own Google connection. Ask "
+    "HASHBOT in the chat to add, change or delete tasks."
 )
 
 if not ctx.sheets_configured:
     st.info(
-        "Tasks are not set up for this account yet.\n\n"
-        "1. Save your Google OAuth client as `credentials.json` in the app folder.\n"
-        "2. Connect Google on **Settings** and grant the Sheets permission.\n"
-        "3. Put your spreadsheet ID on **Settings** (each user has their own sheet)."
+        "Tasks are not set up for your account yet.\n\n"
+        "1. An administrator must save the Google Sheet ID on the Settings page.\n"
+        "2. Connect your own Google account on **Settings** and grant the Sheets permission.\n"
+        "3. Ask the administrator to share that spreadsheet with your Google account "
+        "(viewer is enough for this page; editor is needed for chat changes)."
     )
     st.stop()
 
@@ -47,8 +49,9 @@ with st.spinner("Reading the sheet..."):
 
 if not rows:
     st.info(
-        "The `" + ctx.settings.google_sheet_tab + "` tab has no tasks yet. "
-        "Ask HASHBOT in the chat to add one, or add a row by hand."
+        "The `" + ctx.settings.google_sheet_tab + "` tab has no tasks yet (or your Google "
+        "account cannot see the sheet). Ask HASHBOT in the chat to add one, or add a row "
+        "by hand after the administrator shares the sheet with you."
     )
 
 # --------------------------------------------------------------------- filters

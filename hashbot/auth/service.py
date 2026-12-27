@@ -5,6 +5,11 @@ password hash, a session token it can read, or a Google token; it only gets the
 rendered page Streamlit produces. Every page and every admin action re-reads
 the user row by id, so a disabled account or a revoked session takes effect on
 the next interaction.
+
+Roles: exactly two exist, ADMIN and USER. Only the single administrator
+configured in ``.env`` (``HASHBOT_ADMIN_EMAIL`` + password/hash) can ever hold
+ADMIN, and only through a verified sign-in on the email/password form.
+Registration and Google sign-in always produce USER accounts.
 """
 
 from __future__ import annotations
@@ -14,18 +19,37 @@ import json
 import secrets
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import lru_cache
 
 from hashbot.auth.crypto import TokenCryptoError, encrypt_token
 from hashbot.auth.models import ADMIN, USER, User
-from hashbot.auth.passwords import verify_admin_password
+from hashbot.auth.passwords import (
+    MIN_PASSWORD_LENGTH,
+    hash_password,
+    needs_rehash,
+    verify_admin_password,
+    verify_password,
+)
 from hashbot.auth.store import AuthStore
 from hashbot.config.settings import Settings
+from hashbot.core.email_utils import looks_like_email
 from hashbot.core.timeutil import parse_iso, utc_iso, utc_now
 from hashbot.db.schema import Database
 
 MAX_FAILURES = 5
 FAILURE_WINDOW_MINUTES = 15
 SESSION_TOUCH_MINUTES = 5
+PASSWORD_MAX_LENGTH = 1024
+REGISTER_WINDOW_MINUTES = 15
+REGISTER_MAX_PER_WINDOW = 10
+
+#: One message for every failed email/password attempt, whatever the reason.
+GENERIC_LOGIN_ERROR = "The email or password is incorrect."
+#: Neutral message for Google sign-in refusals (no admin hints).
+GOOGLE_USE_PASSWORD_ERROR = (
+    "This account cannot sign in with Google. Use email and password sign-in instead."
+)
+DUPLICATE_ACCOUNT_ERROR = "An account with this email already exists. Try signing in instead."
 
 
 class AuthError(Exception):
@@ -54,6 +78,12 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+@lru_cache(maxsize=1)
+def _dummy_password_hash() -> str:
+    """A real Argon2 hash used only to keep unknown-email timing similar."""
+    return hash_password("hashbot-timing-equaliser-not-a-real-password")
+
+
 class AuthService:
     def __init__(self, settings: Settings, db: Database | None = None) -> None:
         from hashbot.db.schema import init_db
@@ -74,6 +104,14 @@ class AuthService:
                 "Too many failed sign-in attempts. Wait a few minutes and try again."
             )
 
+    def _register_throttle(self, ip: str) -> None:
+        since = (utc_now() - timedelta(minutes=REGISTER_WINDOW_MINUTES)).isoformat(
+            timespec="seconds"
+        )
+        key = "reg:" + _ip_key(ip)
+        if self.store.failure_count(key, since_iso=since) >= REGISTER_MAX_PER_WINDOW:
+            raise AuthError("Too many sign-up attempts. Wait a few minutes and try again.")
+
     def _record_failure(self, email: str, ip: str, *, kind: str) -> None:
         self.store.record_failure(_email_key(email), kind=kind)
         self.store.record_failure(_ip_key(ip), kind=kind)
@@ -85,18 +123,184 @@ class AuthService:
         self.store.clear_failures(_email_key(email))
         self.store.clear_failures(_ip_key(ip))
 
+    # ------------------------------------------------------------ registration
+    def register_user(
+        self,
+        *,
+        email: str,
+        password: str,
+        display_name: str = "",
+        ip: str = "",
+        user_agent: str = "",
+    ) -> LoginSuccess:
+        """Create a normal USER account with email + password and sign it in."""
+        normalized = (email or "").strip().lower()
+        candidate = password or ""
+        if not looks_like_email(normalized) or len(normalized) > 320:
+            raise AuthError("Enter a valid email address.")
+        if len(candidate) < MIN_PASSWORD_LENGTH:
+            raise AuthError(f"The password must be at least {MIN_PASSWORD_LENGTH} characters.")
+        if len(candidate) > PASSWORD_MAX_LENGTH:
+            raise AuthError("That password is too long.")
+        if not candidate.strip():
+            raise AuthError("The password cannot be only spaces.")
+
+        self._register_throttle(ip)
+        self.store.record_failure("reg:" + _ip_key(ip), kind="register")
+
+        # Hash first so an existing address (including the configured admin
+        # address) takes the same time as a new one and cannot be probed.
+        try:
+            password_hash = hash_password(candidate)
+        except ValueError as exc:
+            raise AuthError(str(exc)) from exc
+
+        if self.settings.admin_email and secrets.compare_digest(
+            normalized.encode("utf-8"), self.settings.admin_email.encode("utf-8")
+        ):
+            self._audit(None, "auth.register_duplicate", "Rejected duplicate sign-up", False)
+            raise AuthError(DUPLICATE_ACCOUNT_ERROR)
+
+        user = self.store.create_password_account(
+            email=normalized,
+            password_hash=password_hash,
+            display_name=display_name,
+        )
+        if user is None:
+            self._audit(
+                None, "auth.register_duplicate", f"Duplicate sign-up for {normalized}", False
+            )
+            raise AuthError(DUPLICATE_ACCOUNT_ERROR)
+
+        token = self.start_session(user, ip=ip, user_agent=user_agent)
+        self._audit(user.id, "auth.register", "Registered a new USER account", True)
+        return LoginSuccess(user=user, token=token)
+
+    # ------------------------------------------------------------ unified login
+    def login(
+        self, *, email: str, password: str, ip: str = "", user_agent: str = ""
+    ) -> LoginSuccess:
+        """Email + password sign-in for both the administrator and normal users.
+
+        The configured administrator address is checked first against the
+        ``.env`` credentials; every other address is checked against its own
+        Argon2 hash. Every failure returns the same message.
+        """
+        normalized = (email or "").strip().lower()
+        candidate = password or ""
+        if (
+            not normalized
+            or not candidate
+            or len(normalized) > 320
+            or len(candidate) > PASSWORD_MAX_LENGTH
+        ):
+            raise AuthError("Enter your email and password.")
+
+        self._throttle(normalized, ip)
+
+        configured_admin_email = self.settings.admin_email
+        is_admin_email = bool(configured_admin_email) and secrets.compare_digest(
+            normalized.encode("utf-8"), configured_admin_email.encode("utf-8")
+        )
+        if is_admin_email:
+            if not self.admin_configured():
+                self._record_failure(normalized, ip, kind="password")
+                self._audit(None, "auth.login_failed", "Rejected sign-in attempt", False)
+                raise AuthError(GENERIC_LOGIN_ERROR)
+            password_ok = verify_admin_password(
+                password_hash=self.settings.admin_password_hash,
+                plain_password=self.settings.admin_password,
+                candidate=candidate,
+            )
+            if not password_ok:
+                self._record_failure(normalized, ip, kind="password")
+                self._audit(
+                    None, "auth.login_failed", f"Rejected sign-in for {normalized}", False
+                )
+                raise AuthError(GENERIC_LOGIN_ERROR)
+            return self._finish_admin_login(
+                configured_admin_email, ip=ip, user_agent=user_agent
+            )
+
+        user = self.store.get_user_by_email(normalized)
+        stored_hash = self.store.get_password_hash(user.id) if user else None
+        if stored_hash:
+            password_ok = verify_password(stored_hash, candidate)
+        else:
+            # Run a real Argon2 verification so unknown emails cost the same.
+            verify_password(_dummy_password_hash(), candidate)
+            password_ok = False
+
+        if not password_ok or user is None or user.auth_provider != "password":
+            self._record_failure(normalized, ip, kind="password")
+            self._audit(None, "auth.login_failed", f"Rejected sign-in for {normalized}", False)
+            raise AuthError(GENERIC_LOGIN_ERROR)
+
+        self._clear_failures(normalized, ip)
+
+        if user.role == ADMIN:
+            # Only the configured administrator may hold ADMIN. If a row was
+            # edited in the database to say ADMIN, heal it before signing in as
+            # an ordinary USER; this path never returns an ADMIN session.
+            self.store.set_role(user.id, USER)
+            self._audit(
+                user.id,
+                "auth.rogue_admin_demoted",
+                "Non-configured ADMIN row demoted to USER at sign-in",
+                True,
+            )
+            user = self.store.get_user(user.id) or user
+
+        if not user.is_active:
+            raise AuthError("This account has been disabled. Contact the administrator.")
+
+        if stored_hash and needs_rehash(stored_hash):
+            try:
+                self.store.set_password_hash(user.id, hash_password(candidate))
+            except Exception:  # noqa: BLE001 - a rehash failure must not block sign-in
+                pass
+
+        self.store.touch_login(user.id)
+        user = self.store.get_user(user.id) or user
+        token = self.start_session(user, ip=ip, user_agent=user_agent)
+        self._audit(user.id, "auth.login", "Signed in with email and password", True)
+        return LoginSuccess(user=user, token=token)
+
     # ------------------------------------------------------------ admin login
     def admin_configured(self) -> bool:
         return self.settings.admin_configured
 
-    def login_admin(self, *, email: str, password: str, ip: str = "", user_agent: str = "") -> LoginSuccess:
+    def _finish_admin_login(
+        self, email: str, *, ip: str, user_agent: str
+    ) -> LoginSuccess:
+        self._clear_failures(email, ip)
+        # Creates / promotes / re-activates the single ADMIN row and demotes
+        # any other row that somehow holds ADMIN. Only reachable after the
+        # .env credentials were verified.
+        user = self.store.ensure_single_admin(email)
+
+        # First verified admin login claims the pre-multi-user rows so the
+        # existing chats, tasks and approvals are not lost.
+        self.store.adopt_legacy_rows(user.id)
+        self._import_legacy_token(user)
+
+        self.store.touch_login(user.id)
+        user = self.store.get_user(user.id) or user
+        token = self.start_session(user, ip=ip, user_agent=user_agent)
+        self._audit(user.id, "auth.admin_login", "Administrator signed in", True)
+        return LoginSuccess(user=user, token=token)
+
+    def login_admin(
+        self, *, email: str, password: str, ip: str = "", user_agent: str = ""
+    ) -> LoginSuccess:
+        """Administrator-only entry point (kept for the CLI and existing tests)."""
         if not self.admin_configured():
             raise AuthError(
                 "Admin login is not configured. Set HASHBOT_ADMIN_EMAIL and "
                 "HASHBOT_ADMIN_PASSWORD_HASH in .env, then restart HASHBOT."
             )
         email = (email or "").strip().lower()
-        if not email or len(email) > 320 or len(password or "") > 1024:
+        if not email or len(email) > 320 or len(password or "") > PASSWORD_MAX_LENGTH:
             raise AuthError("Enter the admin email and password.")
 
         self._throttle(email, ip)
@@ -114,37 +318,12 @@ class AuthService:
         )
         if not (email_ok and password_ok):
             self._record_failure(email, ip, kind="password")
-            self._audit(None, "auth.admin_login_failed", f"Rejected sign-in for {email or '(empty)'}", False)
-            raise AuthError("The email or password is incorrect.")
-
-        self._clear_failures(email, ip)
-
-        user = self.store.get_user_by_email(configured_email)
-        if user is None:
-            user = self.store.create_user(
-                email=configured_email,
-                display_name="Administrator",
-                role=ADMIN,
-                auth_provider="admin",
+            self._audit(
+                None, "auth.admin_login_failed", f"Rejected sign-in for {email or '(empty)'}", False
             )
-        elif user.role != ADMIN:
-            # Only a verified admin login can ever raise a role.
-            self.store.set_role(user.id, ADMIN)
-            user = self.store.get_user_by_email(configured_email)
-            assert user is not None
-        if not user.is_active:
-            raise AuthError("This admin account is disabled.")
+            raise AuthError(GENERIC_LOGIN_ERROR)
 
-        # First verified admin login claims the pre-multi-user rows so the
-        # existing chats, tasks and approvals are not lost.
-        self.store.adopt_legacy_rows(user.id)
-        self._import_legacy_token(user)
-
-        self.store.touch_login(user.id)
-        user = self.store.get_user(user.id) or user
-        token = self.start_session(user, ip=ip, user_agent=user_agent)
-        self._audit(user.id, "auth.admin_login", "Administrator signed in", True)
-        return LoginSuccess(user=user, token=token)
+        return self._finish_admin_login(configured_email, ip=ip, user_agent=user_agent)
 
     # ----------------------------------------------------------- google login
     def complete_google_login(
@@ -153,16 +332,23 @@ class AuthService:
         email = (result.account_email or "").strip().lower()
         if not email:
             raise AuthError("Google did not share an email address.")
-        if self.settings.admin_email and email == self.settings.admin_email:
-            # Explicit rule: the configured admin email can only become ADMIN
-            # through the admin password form.
-            raise AuthError(
-                "This email is the configured administrator. Use the Admin Login tab."
-            )
+        if self.settings.admin_email and secrets.compare_digest(
+            email.encode("utf-8"), self.settings.admin_email.encode("utf-8")
+        ):
+            # The configured administrator signs in with email + password only.
+            self._audit(None, "auth.google_role_blocked", "Refused Google sign-in", False)
+            raise AuthError(GOOGLE_USE_PASSWORD_ERROR)
 
         user = self.store.get_user_by_google_sub(result.google_sub) or self.store.get_user_by_email(
             email
         )
+        if user is not None and user.auth_provider == "password":
+            # Never auto-link a Google identity onto a password account.
+            self._audit(
+                None, "auth.google_role_blocked", "Refused Google sign-in for password account", False
+            )
+            raise AuthError(GOOGLE_USE_PASSWORD_ERROR)
+
         created = user is None
         if created:
             user = self.store.create_user(
@@ -177,8 +363,8 @@ class AuthService:
         # session, even if an existing row was misconfigured or a concurrent
         # insert returned one.
         if user.role != USER:
-            self._audit(None, "auth.google_role_blocked", email, False)
-            raise AuthError("This account must use the administrator sign-in form.")
+            self._audit(None, "auth.google_role_blocked", "Refused Google sign-in", False)
+            raise AuthError(GOOGLE_USE_PASSWORD_ERROR)
         if not user.is_active:
             raise AuthError("This account has been disabled. Contact the administrator.")
         if not created and result.google_sub and user.google_sub != result.google_sub:
@@ -276,6 +462,30 @@ class AuthService:
         count = self.store.revoke_user_sessions(user_id)
         self._audit(actor.id, "admin.revoke_sessions", f"Revoked {count} session(s)", True)
         return count
+
+    def delete_user(self, *, actor: User, user_id: str) -> bool:
+        """Permanently remove a non-admin account and all of its own data."""
+        self.require_admin(actor)
+        target = self.store.get_user(user_id)
+        if target is None:
+            raise AuthError("That user no longer exists.")
+        if target.id == actor.id:
+            raise AuthError("You cannot remove your own admin account.")
+        if target.role == ADMIN or (
+            self.settings.admin_email
+            and target.email.strip().lower() == self.settings.admin_email
+        ):
+            raise AuthError("Admin accounts cannot be removed from this screen.")
+        deleted = self.store.delete_user(target.id)
+        if not deleted:
+            raise AuthError("That user no longer exists.")
+        self._audit(
+            actor.id,
+            "admin.user_deleted",
+            f"Removed account {target.email} and all of its data",
+            True,
+        )
+        return True
 
     @staticmethod
     def require_admin(user: User) -> None:

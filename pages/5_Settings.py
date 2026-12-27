@@ -21,15 +21,27 @@ from hashbot.config.api_registry import BY_KEY
 from hashbot.config.settings import invalidate_settings
 from hashbot.core.timeutil import human_dt, parse_iso
 
-ctx = ui.page("Settings", "⚙️")
+ctx = ui.page("Settings", "⚙️", page_key="settings")
 settings = ctx.settings
 is_admin = ctx.user.is_admin if ctx.user else False
 
 st.title("⚙️ Settings")
 st.caption(
     "Values saved here override `.env` for this account. Secrets are never stored in the "
-    "database; API keys and the admin password stay in `.env` only."
+    "database: your personal AI keys are encrypted on **My API Configuration**, and the "
+    "admin password and app-level keys stay in `.env` only."
 )
+
+with st.expander("Personal AI API keys", expanded=not ctx.has_llm_key()):
+    info = ctx.credential_info()
+    if info["configured"]:
+        st.caption(
+            f"Chat currently uses **{info['provider_name']}** ({info['model']}) with "
+            f"{info['key_source_label'].lower()}."
+        )
+    else:
+        st.caption("No usable AI key for this account yet. Add your own key to switch chat on.")
+    ui.api_configuration_link("Open My API Configuration", key="settings_open_api_config")
 
 with st.expander("Google account", expanded=not ctx.google_connected):
     ui.google_account_panel(ctx)
@@ -46,9 +58,10 @@ with st.form("settings_form"):
                 ["gemini", "anthropic"],
                 index=0 if settings.llm_provider == "gemini" else 1,
                 help=(
-                    "Gemini has a free tier and needs GEMINI_API_KEY. "
-                    "Anthropic is pay-per-use and needs ANTHROPIC_API_KEY. "
-                    "API keys themselves can only be changed in .env."
+                    "Gemini has a free tier and needs a Gemini key. Anthropic is "
+                    "pay-per-use and needs an Anthropic key. Each account saves its own key "
+                    "on My API Configuration (encrypted); .env keys are the app-level "
+                    "fallback for the administrator only."
                 ),
             )
             model = st.text_input(
@@ -89,6 +102,27 @@ with st.form("settings_form"):
                 help=(
                     "Runaway-cost guard, applied per account: the app refuses to call the "
                     "LLM past this many messages a day."
+                ),
+            )
+            requests_per_minute = st.number_input(
+                "HASHBOT AI requests per minute (per account)",
+                min_value=1,
+                max_value=600,
+                value=settings.llm_requests_per_minute,
+                help=(
+                    "HASHBOT-enforced limit on model calls per account per rolling minute. "
+                    "This is HASHBOT's own guard, not the provider's quota. Applies to the "
+                    "web app and the background worker immediately after saving."
+                ),
+            )
+            daily_request_limit = st.number_input(
+                "HASHBOT AI requests per day (per account)",
+                min_value=1,
+                max_value=100_000,
+                value=settings.llm_daily_request_limit,
+                help=(
+                    "HASHBOT-enforced limit on model calls per account per local day. "
+                    "This is HASHBOT's own guard, not the provider's quota."
                 ),
             )
         with col2:
@@ -259,6 +293,8 @@ if is_admin:
             "MAX_HISTORY_MESSAGES": str(int(max_history)),
             "MAX_TOOL_ITERATIONS": str(int(max_iterations)),
             "DAILY_MESSAGE_CAP": str(int(daily_cap)),
+            "LLM_REQUESTS_PER_MINUTE": str(int(requests_per_minute)),
+            "LLM_DAILY_REQUEST_LIMIT": str(int(daily_request_limit)),
             "DAILY_BRIEFING_ENABLED": "true" if briefing_enabled else "false",
             "DAILY_BRIEFING_TIME": briefing_time.strip(),
             "TOOL_TIMEOUT_SECONDS": str(int(tool_timeout)),
@@ -373,8 +409,9 @@ st.warning(
 
 st.subheader("Data controls")
 st.caption(
-    "Deleting is permanent and only affects your own account. Secrets live in `.env`, so "
-    "deleting data here never removes your API key or Google login."
+    "Deleting is permanent and only affects your own account. Deleting chats, notes or the "
+    "activity log here never removes your personal API keys (manage them on My API "
+    "Configuration) or your Google login."
 )
 
 col_a, col_b, col_c = st.columns(3)
@@ -411,6 +448,7 @@ with col_c:
         st.rerun()
 
 st.caption(
-    "Admin email/password, API keys and the token-encryption key can only be changed in "
-    "`.env`, then the app must be restarted. See MULTIUSER_SETUP.md."
+    "The admin email/password and app-level (administrator fallback) keys are changed in "
+    "`.env` and need an app restart. Personal API keys are managed on My API Configuration; "
+    "the token-encryption key lives in `.env`. See README.md."
 )

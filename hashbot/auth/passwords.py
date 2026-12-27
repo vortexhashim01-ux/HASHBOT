@@ -31,7 +31,7 @@ MIN_PASSWORD_LENGTH = 12
 
 def hash_password(password: str) -> str:
     if len(password or "") < MIN_PASSWORD_LENGTH:
-        raise ValueError(f"The admin password must be at least {MIN_PASSWORD_LENGTH} characters.")
+        raise ValueError(f"The password must be at least {MIN_PASSWORD_LENGTH} characters.")
     return _hasher.hash(password)
 
 

@@ -14,7 +14,7 @@ from hashbot.core.timeutil import human_dt, parse_iso
 
 # Administrator-only. The log is cross-user, but never contains passwords,
 # session tokens or Google OAuth tokens.
-ctx = ui.page("Activity Log", "📜", admin_only=True)
+ctx = ui.page("Activity Log", "📜", page_key="activity-log", admin_only=True)
 
 st.title("📜 Activity Log")
 st.caption(

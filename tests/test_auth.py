@@ -118,7 +118,7 @@ def test_google_login_creates_a_user_account(settings_factory) -> None:
 
 def test_google_login_never_grants_admin_for_the_admin_email(settings_factory) -> None:
     auth = service(settings_factory)
-    with pytest.raises(AuthError, match="administrator"):
+    with pytest.raises(AuthError, match="cannot sign in with Google"):
         auth.complete_google_login(result=google_result(email=ADMIN_EMAIL))
 
 
@@ -143,7 +143,7 @@ def test_google_login_refuses_any_admin_row_not_just_the_configured_email(
     # Google-admin session either; the role check after lookup catches it.
     auth.store.create_user(email="rogue@example.com", display_name="Rogue", role=ADMIN)
 
-    with pytest.raises(AuthError, match="administrator"):
+    with pytest.raises(AuthError, match="cannot sign in with Google"):
         auth.complete_google_login(result=google_result(email="rogue@example.com"))
 
 
@@ -195,23 +195,45 @@ def test_revoking_all_sessions_ends_every_token(settings_factory) -> None:
 
 
 # ------------------------------------------------------------------- RBAC
-def test_policy_lists_only_the_four_user_pages() -> None:
-    assert allowed_page_keys(USER) == ("chat", "approvals", "replies", "settings")
-    for page in ("tasks", "activity-log", "environment", "users"):
+def test_policy_lists_the_user_pages() -> None:
+    assert allowed_page_keys(USER) == (
+        "dashboard",
+        "chat",
+        "tasks",
+        "approvals",
+        "replies",
+        "settings",
+        "api-keys",
+    )
+    for page in ("admin-dashboard", "admin-api", "activity-log", "environment", "users"):
         assert can_open(USER, page) is False
         assert can_open(ADMIN, page) is True
 
 
-def test_admin_gets_all_eight_pages() -> None:
-    assert len(allowed_page_keys(ADMIN)) == 8
+def test_admin_gets_the_admin_pages_and_never_the_user_dashboard() -> None:
+    assert len(allowed_page_keys(ADMIN)) == 11
     assert ADMIN_ONLY_PAGES <= set(allowed_page_keys(ADMIN))
+    assert "admin-dashboard" in allowed_page_keys(ADMIN)
+    assert "dashboard" not in allowed_page_keys(ADMIN)
+    assert can_open(ADMIN, "dashboard") is False
+    assert can_open(USER, "dashboard") is True
 
 
 def test_require_page_rejects_user_admin_pages() -> None:
     with pytest.raises(PermissionError):
         require_page(USER, "users")
+    with pytest.raises(PermissionError):
+        require_page(USER, "admin-dashboard")
+    with pytest.raises(PermissionError):
+        require_page(USER, "admin-api")
+    # The admin must not open the USER-only dashboard either.
+    with pytest.raises(PermissionError):
+        require_page(ADMIN, "dashboard")
     require_page(USER, "chat")
+    require_page(USER, "tasks")
+    require_page(USER, "api-keys")
     require_page(ADMIN, "users")
+    require_page(ADMIN, "admin-api")
 
 
 def test_users_cannot_edit_application_wide_settings() -> None:

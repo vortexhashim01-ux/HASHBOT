@@ -1,8 +1,13 @@
-"""Sign-in page and OAuth callback handling (Streamlit-side).
+"""Sign-in, registration and OAuth callback handling (Streamlit-side).
 
 Nothing here trusts the browser: the role, the session and the Google tokens
 are always read from the server-side database using a token that only this
 Streamlit session holds.
+
+The sign-in screen is deliberately neutral. It never says whether an email is
+the administrator, never offers an "admin" registration path, and every failed
+sign-in returns the same generic message. The administrator simply signs in
+with the email and password configured in ``.env``.
 """
 
 from __future__ import annotations
@@ -18,6 +23,16 @@ from hashbot.google.oauth import GoogleOAuthError
 from hashbot.tools.errors import ToolError
 
 ERROR_KEY = "hashbot_auth_error"
+
+#: Keys of the sign-in form widgets (kept together so they can be reset safely).
+_LOGIN_EMAIL = "hashbot_login_email"
+_LOGIN_PASSWORD = "hashbot_login_password"
+_LOGIN_SHOW = "hashbot_login_show_password"
+_REGISTER_NAME = "hashbot_register_name"
+_REGISTER_EMAIL = "hashbot_register_email"
+_REGISTER_PASSWORD = "hashbot_register_password"
+_REGISTER_CONFIRM = "hashbot_register_confirm"
+_REGISTER_SHOW = "hashbot_register_show_password"
 
 
 def _client_ip() -> str:
@@ -38,99 +53,90 @@ def _user_agent() -> str:
         return ""
 
 
+def _logo_block() -> None:
+    if ui.LOGO.exists():
+        try:
+            st.image(str(ui.LOGO), width="stretch")
+            return
+        except Exception:  # noqa: BLE001 - fall through to the text wordmark
+            pass
+    st.markdown('<div class="hb-auth-wordmark">HASHBOT</div>', unsafe_allow_html=True)
+
+
 def render_login(settings: Settings, auth: AuthService) -> None:
-    """The professional sign-in screen: Google for users, form for the admin."""
+    """Premium, responsive sign-in / create-account card."""
     st.markdown('<span class="hb-auth-marker" aria-hidden="true"></span>', unsafe_allow_html=True)
-    _, middle, _ = st.columns([1, 1.25, 1])
+    _, middle, _ = st.columns([1, 1.15, 1])
     with middle:
         with st.container(key="hb_auth_card"):
-            if ui.LOGO.exists():
-                try:
-                    st.image(str(ui.LOGO), width="stretch")
-                except Exception:  # noqa: BLE001
-                    st.title("HASHBOT")
-            else:
-                st.title("HASHBOT")
-            st.caption(
-                "A private AI assistant. Sign in with your own Google account, or use the "
-                "administrator form."
+            _logo_block()
+            st.markdown(
+                '<div class="hb-auth-heading">Welcome back</div>'
+                '<div class="hb-auth-sub">'
+                "Your private AI assistant for chat, tasks, approvals, email replies and "
+                "personal automations. Sign in, or create your own account in a few seconds."
+                "</div>",
+                unsafe_allow_html=True,
             )
 
             error = st.session_state.pop(ERROR_KEY, None)
             if error:
                 st.error(error)
 
-            google_tab, admin_tab = st.tabs(["Continue with Google", "Admin login"])
+            sign_in_tab, create_tab = st.tabs(["Sign in", "Create account"])
+            with sign_in_tab:
+                _sign_in_form(auth)
+            with create_tab:
+                _create_account_form(auth)
 
-            with google_tab:
-                _google_login_button(settings, auth)
-                st.caption(
-                    "A new account is created automatically with the **USER** role. "
-                    "Google sign-in can never grant administrator access."
-                )
-
-            with admin_tab:
-                if not auth.admin_configured():
-                    st.warning(
-                        "Admin login is not configured yet. Set `HASHBOT_ADMIN_EMAIL` and "
-                        "`HASHBOT_ADMIN_PASSWORD_HASH` in `.env` and restart HASHBOT. "
-                        "See MULTIUSER_SETUP.md."
-                    )
-                else:
-                    _admin_form(auth)
-
-            st.divider()
+            st.markdown(
+                '<div class="hb-auth-divider"><span>or continue with</span></div>',
+                unsafe_allow_html=True,
+            )
+            _google_login_button(settings, auth)
             st.caption(
-                "Sessions are server-side and expire after "
-                f"{settings.session_hours} hours. Only the account owner can see that "
-                "account's chats, tasks, email and Google connection."
+                "Google sign-in creates a standard USER account for this app. It never "
+                "grants administrator access."
+            )
+
+            st.caption(
+                "Sessions are kept on the server and expire after "
+                f"{settings.session_hours} hours or when you sign out. Password reset and "
+                "\"remember me\" are not offered by this local app; your administrator can "
+                "remove an account so you can create it again."
             )
 
 
-def _google_login_button(settings: Settings, auth: AuthService) -> None:
-    try:
-        oauth = auth.google_oauth()
-        ok, message = oauth.configured()
-        if not ok:
-            st.warning(
-                f"Google sign-in is not available yet: {message} Follow MULTIUSER_SETUP.md "
-                "to create the OAuth client and add the redirect URI."
-            )
-            return
-        url = oauth.login_url(ui.base_url(settings))
-    except (ToolError, GoogleOAuthError) as exc:
-        st.warning(f"Google sign-in is not available yet: {exc.message}")
-        return
-    except Exception as exc:  # noqa: BLE001
-        st.warning(f"Google sign-in is not available yet: {str(exc)[:200]}")
-        return
-
-    st.markdown(
-        f'<a class="hb-oauth-btn hb-oauth-google" href="{html.escape(url)}" target="_self">'
-        '<span class="hb-google-g">G</span> Continue with Google</a>',
-        unsafe_allow_html=True,
+def _sign_in_form(auth: AuthService) -> None:
+    email = st.text_input(
+        "Email",
+        placeholder="you@example.com",
+        key=_LOGIN_EMAIL,
+        autocomplete="email",
     )
-
-
-def _admin_form(auth: AuthService) -> None:
-    with st.form("hashbot_admin_login", clear_on_submit=False):
-        email = st.text_input(
-            "Admin email",
-            placeholder="you@example.com",
-            key="admin_login_email",
-        )
-        password = st.text_input(
-            "Admin password",
-            type="password",
-            key="admin_login_password",
-        )
-        submitted = st.form_submit_button("Sign in as admin", type="primary", width="stretch")
-
+    show = st.toggle("Show password", key=_LOGIN_SHOW)
+    password = st.text_input(
+        "Password",
+        type="default" if show else "password",
+        placeholder="Your password",
+        key=_LOGIN_PASSWORD,
+        autocomplete="current-password",
+    )
+    submitted = st.button(
+        "Sign in", key="hashbot_login_submit", type="primary", width="stretch"
+    )
+    st.caption(
+        "Forgot your password? This app does not store an email sender for resets, so ask "
+        "the person who runs this HASHBOT to remove your account and create it again."
+    )
     if not submitted:
         return
+    if not (email or "").strip() or not (password or ""):
+        st.error("Enter your email and password.")
+        return
     try:
-        with st.spinner("Verifying credentials..."):
-            result = auth.login_admin(
+        with st.spinner("Signing you in..."):
+            result = auth.login(
                 email=email,
                 password=password,
                 ip=_client_ip(),
@@ -145,6 +151,93 @@ def _admin_form(auth: AuthService) -> None:
 
     ui.sign_in(result.token)
     st.rerun()
+
+
+def _create_account_form(auth: AuthService) -> None:
+    display_name = st.text_input(
+        "Name (optional)",
+        placeholder="How should HASHBOT address you?",
+        key=_REGISTER_NAME,
+        autocomplete="name",
+    )
+    email = st.text_input(
+        "Email",
+        placeholder="you@example.com",
+        key=_REGISTER_EMAIL,
+        autocomplete="email",
+    )
+    show = st.toggle("Show passwords", key=_REGISTER_SHOW)
+    password = st.text_input(
+        "Password (at least 12 characters)",
+        type="default" if show else "password",
+        placeholder="Choose a strong password",
+        key=_REGISTER_PASSWORD,
+        autocomplete="new-password",
+    )
+    confirm = st.text_input(
+        "Confirm password",
+        type="default" if show else "password",
+        placeholder="Type the same password again",
+        key=_REGISTER_CONFIRM,
+        autocomplete="new-password",
+    )
+    submitted = st.button(
+        "Create account", key="hashbot_register_submit", type="primary", width="stretch"
+    )
+    st.caption(
+        "This creates your own USER workspace with its own dashboard, chat, approvals, "
+        "replies, settings and personal API keys. You can add your own AI provider key "
+        "after signing in."
+    )
+    if not submitted:
+        return
+    if not (email or "").strip() or not (password or ""):
+        st.error("Enter your email and a password.")
+        return
+    if password != confirm:
+        st.error("The passwords do not match.")
+        return
+    try:
+        with st.spinner("Creating your account..."):
+            result = auth.register_user(
+                email=email,
+                password=password,
+                display_name=display_name or "",
+                ip=_client_ip(),
+                user_agent=_user_agent(),
+            )
+    except AuthError as exc:
+        st.error(exc.message)
+        return
+    except Exception:  # noqa: BLE001 - never leak internals on the sign-up form
+        st.error("The account could not be created right now. Please try again.")
+        return
+
+    ui.sign_in(result.token)
+    st.rerun()
+
+
+def _google_login_button(settings: Settings, auth: AuthService) -> None:
+    """Official Google button when OAuth is configured, neutral text otherwise."""
+    try:
+        oauth = auth.google_oauth()
+        ok, _message = oauth.configured()
+        if not ok:
+            st.caption("Google sign-in is not available on this server.")
+            return
+        url = oauth.login_url(ui.base_url(settings))
+    except (ToolError, GoogleOAuthError):
+        st.caption("Google sign-in is not available on this server.")
+        return
+    except Exception:  # noqa: BLE001 - never show configuration details on the login card
+        st.caption("Google sign-in is not available on this server.")
+        return
+
+    st.markdown(
+        f'<a class="hb-oauth-btn hb-oauth-google" href="{html.escape(url)}" target="_self">'
+        '<span class="hb-google-g" aria-hidden="true">G</span> Continue with Google</a>',
+        unsafe_allow_html=True,
+    )
 
 
 def handle_oauth_callback(settings: Settings, auth: AuthService) -> None:

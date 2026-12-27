@@ -31,13 +31,15 @@ from hashbot.core.health import (
 )
 
 # Administrator-only: configuration, API keys and connection tests.
-ctx = ui.page("Environment & APIs", "🔑", admin_only=True)
+ctx = ui.page("Environment & APIs", "🧩", page_key="environment", admin_only=True)
 settings = ctx.settings
 
-st.title("🔑 Environment & APIs")
+st.title("🧩 Environment & APIs")
 st.caption(
-    "Which settings HASHBOT needs, which are filled, and where each value comes from. "
-    "Secrets are always masked."
+    "Application-level configuration from `.env` and the Settings page: what HASHBOT "
+    "needs, what is filled, and where each value comes from. Secrets are always masked. "
+    "Personal AI keys for individual accounts are managed on **My API Configuration**; "
+    "provider usage and rate limits are on **Admin API Management**."
 )
 
 rows = status_rows(settings)

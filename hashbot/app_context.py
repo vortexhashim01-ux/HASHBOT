@@ -14,8 +14,13 @@ existed before accounts were introduced.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
+from hashbot.apis.guard import GuardedLLMClient, effective_llm_limits
+from hashbot.apis.providers import get_provider, other_provider
+from hashbot.apis.usage import ApiUsageStore
+from hashbot.apis.vault import ApiKeyError, ApiKeyService
 from hashbot.auth.models import User
 from hashbot.auth.policy import editable_setting_keys
 from hashbot.auth.store import AuthStore
@@ -29,7 +34,7 @@ from hashbot.google.gmail_api import GmailClient
 from hashbot.google.oauth import UserGoogleAuth
 from hashbot.google.sheets import SheetsClient
 from hashbot.llm.anthropic_client import AnthropicLLMClient
-from hashbot.llm.client import LLMClient
+from hashbot.llm.client import LLMClient, LLMError
 from hashbot.llm.gemini_client import GeminiLLMClient
 from hashbot.tools.calendar import build_calendar_tools
 from hashbot.tools.errors import ToolError
@@ -38,6 +43,17 @@ from hashbot.tools.notes import build_note_tools, get_current_time
 from hashbot.tools.registry import ToolRegistry, ToolSpec
 from hashbot.tools.reminders import build_reminder_tools
 from hashbot.tools.tasks import build_task_tools
+
+
+@dataclass(frozen=True)
+class ResolvedCredential:
+    """The key HASHBOT will actually use for one request (never logged)."""
+
+    provider: str
+    model: str
+    api_key: str = field(repr=False)
+    source: str = "app"  # personal | app
+    fallback_note: str = ""
 
 
 class AppContext:
@@ -72,25 +88,186 @@ class AppContext:
         self._calendar: CalendarClient | None = None
         self._gmail: GmailClient | None = None
         self._google_ready = False
+        self.usage = ApiUsageStore(self.db)
+        self._api_keys: ApiKeyService | None = None
 
     # -------------------------------------------------------------------- LLM
-    def llm(self) -> LLMClient:
-        if self.settings.llm_provider == "gemini":
-            return GeminiLLMClient(
-                api_key=self.settings.gemini_api_key,
-                model=self.settings.gemini_model,
+    @property
+    def api_keys(self) -> ApiKeyService:
+        if self._api_keys is None:
+            self._api_keys = ApiKeyService(self.db, self.settings, self.usage)
+        return self._api_keys
+
+    def _model_for(self, provider: str) -> str:
+        return (
+            self.settings.gemini_model if provider == "gemini" else self.settings.anthropic_model
+        )
+
+    def _env_key_for(self, provider: str) -> str:
+        return (
+            self.settings.gemini_api_key
+            if provider == "gemini"
+            else self.settings.anthropic_api_key
+        )
+
+    def resolve_llm_credential(self) -> ResolvedCredential | None:
+        """Choose the credential for this context, following the role rules.
+
+        * USER  - only that user's own saved keys. The key for the selected
+          provider is preferred; otherwise their own key for the other
+          supported provider is used (and explained in the UI). Environment
+          keys and other accounts' keys are never used.
+        * ADMIN - their own personal key first, else the app-level ``.env`` key.
+        * user=None (legacy worker context) - the app-level ``.env`` key.
+        """
+        selected = self.settings.llm_provider
+        if self.user is None:
+            key = self._env_key_for(selected)
+            if not key:
+                return None
+            return ResolvedCredential(selected, self._model_for(selected), key, "app")
+
+        if self.user.is_admin:
+            personal = self.api_keys.get_key(self.user.id, selected)
+            if personal:
+                return ResolvedCredential(
+                    selected, self._model_for(selected), personal, "personal"
+                )
+            env_key = self._env_key_for(selected)
+            if env_key:
+                return ResolvedCredential(selected, self._model_for(selected), env_key, "app")
+            return None
+
+        personal = self.api_keys.get_key(self.user.id, selected)
+        if personal:
+            return ResolvedCredential(selected, self._model_for(selected), personal, "personal")
+        alternate = other_provider(selected)
+        alternate_key = self.api_keys.get_key(self.user.id, alternate)
+        if alternate_key:
+            selected_name = get_provider(selected).name
+            alternate_name = get_provider(alternate).name
+            return ResolvedCredential(
+                alternate,
+                self._model_for(alternate),
+                alternate_key,
+                "personal",
+                fallback_note=(
+                    f"HASHBOT is set to {selected_name}, but you have not saved a key for it. "
+                    f"Using your own {alternate_name} key instead."
+                ),
+            )
+        return None
+
+    def has_llm_key(self) -> bool:
+        try:
+            return self.resolve_llm_credential() is not None
+        except ApiKeyError:
+            return False
+
+    def missing_llm_message(self) -> str:
+        selected = self.settings.llm_provider
+        info = get_provider(selected)
+        try:
+            resolved = self.resolve_llm_credential()
+        except ApiKeyError as exc:
+            return exc.message
+        if resolved is not None:
+            return ""
+        if self.user is not None and not self.user.is_admin:
+            return (
+                f"You have not saved your own {info.name} API key yet. Open My API Configuration, "
+                f"paste your {info.short_name} key and click Save key, then Test Connection. "
+                f"Get a key here: {info.console_url}. HASHBOT never uses another account's key."
+            )
+        if self.user is not None and self.user.is_admin:
+            return (
+                f"No AI API key is available for your admin account. Save your own {info.name} "
+                f"key on My API Configuration, or set {info.key_env} in .env as the app-level "
+                f"key ({info.console_url})."
+            )
+        return (
+            f"No {info.name} API key configured. Set {info.key_env} in .env ({info.console_url})."
+        )
+
+    def credential_info(self) -> dict[str, Any]:
+        selected = self.settings.llm_provider
+        limits = effective_llm_limits(self.db, self.settings)
+        info: dict[str, Any] = {
+            "selected_provider": selected,
+            "selected_provider_name": get_provider(selected).name,
+            "configured": False,
+            "provider": selected,
+            "provider_name": get_provider(selected).name,
+            "model": self._model_for(selected),
+            "source": "none",
+            "key_source_label": "No key",
+            "fallback_note": "",
+            "error": "",
+            "limits": limits,
+        }
+        try:
+            resolved = self.resolve_llm_credential()
+        except ApiKeyError as exc:
+            info["error"] = exc.message
+            return info
+        if resolved is None:
+            return info
+        if resolved.source == "personal":
+            label = "Your own key"
+        elif self.user is not None and self.user.is_admin:
+            label = "App-level .env key (fallback)"
+        else:
+            label = "App-level .env key"
+        info.update(
+            {
+                "configured": True,
+                "provider": resolved.provider,
+                "provider_name": get_provider(resolved.provider).name,
+                "model": resolved.model,
+                "source": resolved.source,
+                "key_source_label": label,
+                "fallback_note": resolved.fallback_note,
+            }
+        )
+        return info
+
+    def llm(self, *, source: str = "chat") -> LLMClient:
+        """Build the guarded LLM client for this account.
+
+        ``source`` labels the telemetry row (``chat``, ``reply`` ...). Limits
+        and usage recording live in ``GuardedLLMClient``.
+        """
+        try:
+            resolved = self.resolve_llm_credential()
+        except ApiKeyError as exc:
+            raise LLMError(exc.message) from exc
+        if resolved is None:
+            raise LLMError(self.missing_llm_message())
+        if resolved.provider == "gemini":
+            inner: LLMClient = GeminiLLMClient(
+                api_key=resolved.api_key,
+                model=resolved.model,
                 max_output_tokens=self.settings.max_output_tokens,
                 timeout_seconds=float(self.settings.llm_timeout_seconds),
             )
-        return AnthropicLLMClient(
-            api_key=self.settings.anthropic_api_key,
-            model=self.settings.anthropic_model,
-            max_output_tokens=self.settings.max_output_tokens,
-            timeout_seconds=float(self.settings.llm_timeout_seconds),
+        else:
+            inner = AnthropicLLMClient(
+                api_key=resolved.api_key,
+                model=resolved.model,
+                max_output_tokens=self.settings.max_output_tokens,
+                timeout_seconds=float(self.settings.llm_timeout_seconds),
+            )
+        return GuardedLLMClient(
+            inner,
+            provider=resolved.provider,
+            model=resolved.model,
+            settings=self.settings,
+            db=self.db,
+            usage=self.usage,
+            user_id=self.user.id if self.user else "",
+            credential_source=resolved.source,
+            source=source,
         )
-
-    def has_llm_key(self) -> bool:
-        return bool(self.settings.llm_api_key)
 
     # ----------------------------------------------------------------- Google
     def google_auth(self) -> GoogleAuth:
@@ -262,8 +439,13 @@ class AppContext:
 
     # ---------------------------------------------------------------- services
     def service_state(self) -> dict[str, Any]:
+        credential = self.credential_info()
         return {
-            "llm": self.has_llm_key(),
+            "llm": credential["configured"],
+            "llm_provider": credential["provider"],
+            "llm_model": credential["model"],
+            "llm_key_source": credential["source"],
+            "llm_error": credential["error"],
             "sheets": self.sheets_configured,
             "calendar": self.calendar_configured,
             "gmail": self.gmail_configured,

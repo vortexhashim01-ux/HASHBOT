@@ -241,6 +241,40 @@ API_REGISTRY: tuple[ApiKeyInfo, ...] = (
         impact_if_missing="Uses 200 messages per day.",
         validator=_positive_int,
     ),
+    ApiKeyInfo(
+        key="LLM_REQUESTS_PER_MINUTE",
+        label="LLM requests per minute",
+        purpose=(
+            "HASHBOT-enforced limit on AI requests per account in any rolling minute "
+            "(chat, replies and other automations)."
+        ),
+        required_for=None,
+        secret=False,
+        category="LLM",
+        get_it_from="You choose. 20 is a safe default.",
+        cost_or_free_tier="Caps runaway usage; separate from any provider-side limit.",
+        used_by="Chat, replies, scheduled jobs",
+        default_value="20",
+        impact_if_missing="Uses 20 requests per minute per account.",
+        validator=_positive_int,
+    ),
+    ApiKeyInfo(
+        key="LLM_DAILY_REQUEST_LIMIT",
+        label="LLM daily request limit",
+        purpose=(
+            "HASHBOT-enforced limit on AI requests per account per local day "
+            "(counted from HASHBOT's own request log)."
+        ),
+        required_for=None,
+        secret=False,
+        category="LLM",
+        get_it_from="You choose. 200 is a safe default.",
+        cost_or_free_tier="Caps daily usage; connection tests do not count.",
+        used_by="Chat, replies, scheduled jobs",
+        default_value="200",
+        impact_if_missing="Uses 200 requests per day per account.",
+        validator=_positive_int,
+    ),
     # -------------------------------------------------------------- General
     ApiKeyInfo(
         key="TIMEZONE",

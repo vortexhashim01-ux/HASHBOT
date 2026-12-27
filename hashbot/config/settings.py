@@ -32,6 +32,8 @@ OVERRIDABLE_KEYS: frozenset[str] = frozenset(
         "MAX_HISTORY_MESSAGES",
         "MAX_TOOL_ITERATIONS",
         "DAILY_MESSAGE_CAP",
+        "LLM_REQUESTS_PER_MINUTE",
+        "LLM_DAILY_REQUEST_LIMIT",
         "TIMEZONE",
         "WORK_START",
         "WORK_END",
@@ -95,6 +97,9 @@ class EnvSettings(BaseSettings):
     max_history_messages: int = 30
     max_tool_iterations: int = 8
     daily_message_cap: int = 200
+    # Per-account LLM request limits enforced by HASHBOT (not provider quotas).
+    llm_requests_per_minute: int = 20
+    llm_daily_request_limit: int = 200
 
     timezone: str = ""
     work_start: str = "09:00"
@@ -307,6 +312,14 @@ class Settings:
     @property
     def daily_message_cap(self) -> int:
         return self.get_int("DAILY_MESSAGE_CAP", minimum=1)
+
+    @property
+    def llm_requests_per_minute(self) -> int:
+        return self.get_int("LLM_REQUESTS_PER_MINUTE", minimum=1)
+
+    @property
+    def llm_daily_request_limit(self) -> int:
+        return self.get_int("LLM_DAILY_REQUEST_LIMIT", minimum=1)
 
     @property
     def timezone_name(self) -> str:

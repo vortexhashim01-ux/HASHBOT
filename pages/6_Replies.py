@@ -15,13 +15,20 @@ from hashbot.core.timeutil import human_dt, parse_iso
 from hashbot.tools.errors import ToolError
 
 # Replies are read from this user's own Gmail account only.
-ctx = ui.page("Replies", "📨")
+ctx = ui.page("Replies", "📨", page_key="replies")
 
 st.title("📨 Replies")
 st.caption(
     "When someone answers an email HASHBOT sent, HASHBOT reads the reply, judges it and "
     "either answers it in the same thread or holds it for your approval."
 )
+
+if not ctx.has_llm_key():
+    st.warning(
+        "Replies cannot be read or answered until you have a usable AI key of your own. "
+        "Open **My API Configuration**, save your key and click **Test Connection**."
+    )
+    ui.api_configuration_link("Open My API Configuration", key="replies_open_api_config")
 
 mode = ctx.settings.auto_reply_mode
 read_on = ctx.settings.gmail_read_enabled

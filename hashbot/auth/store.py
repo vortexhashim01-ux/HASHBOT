@@ -133,6 +133,151 @@ class AuthStore:
                 return _row_to_user(existing)
         return user
 
+    def create_password_account(
+        self, *, email: str, password_hash: str, display_name: str = ""
+    ) -> User | None:
+        """Create a USER account with an Argon2 password hash in one transaction.
+
+        Returns ``None`` when the email already exists (case-insensitive) so the
+        caller can show a neutral "account exists" message. The role is always
+        USER regardless of what the caller passes - there is no role parameter.
+        """
+        now = utc_iso()
+        user_id = _new_id()
+        normalized = email.strip().lower()
+        try:
+            with self.db.connect() as conn:
+                conn.execute(
+                    "INSERT INTO users "
+                    "(id, email, display_name, role, auth_provider, status, google_sub, "
+                    " avatar_url, created_at, updated_at, last_login_at) "
+                    "VALUES (?, ?, ?, 'USER', 'password', 'active', NULL, '', ?, ?, ?)",
+                    (
+                        user_id,
+                        normalized,
+                        (display_name or "").strip()[:120],
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO user_credentials (user_id, password_hash, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (user_id, password_hash, now, now),
+                )
+        except sqlite3.IntegrityError:
+            return None
+        return User(
+            id=user_id,
+            email=normalized,
+            display_name=(display_name or "").strip()[:120],
+            role="USER",
+            auth_provider="password",
+            status="active",
+            created_at=now,
+            updated_at=now,
+            google_sub=None,
+            avatar_url="",
+            last_login_at=now,
+        )
+
+    def get_password_hash(self, user_id: str) -> str | None:
+        if not user_id:
+            return None
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT password_hash FROM user_credentials WHERE user_id = ?", (user_id,)
+            ).fetchone()
+        return row["password_hash"] if row else None
+
+    def set_password_hash(self, user_id: str, password_hash: str) -> None:
+        now = utc_iso()
+        with self.db.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE user_credentials SET password_hash = ?, updated_at = ? WHERE user_id = ?",
+                (password_hash, now, user_id),
+            )
+            if cursor.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO user_credentials (user_id, password_hash, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (user_id, password_hash, now, now),
+                )
+
+    def ensure_single_admin(self, email: str) -> User:
+        """Make ``email`` the one and only ADMIN row, atomically.
+
+        Called only after the configured administrator has been verified from
+        ``.env``. Creates the row on first login, re-activates it if it was
+        disabled, and demotes any other row that somehow carries the ADMIN role.
+        """
+        normalized = (email or "").strip().lower()
+        now = utc_iso()
+        with self.db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE email = ? COLLATE NOCASE", (normalized,)
+            ).fetchone()
+            if row is None:
+                target_id = _new_id()
+                conn.execute(
+                    "INSERT INTO users "
+                    "(id, email, display_name, role, auth_provider, status, google_sub, "
+                    " avatar_url, created_at, updated_at, last_login_at) "
+                    "VALUES (?, ?, 'Administrator', 'ADMIN', 'admin', 'active', NULL, '', ?, ?, NULL)",
+                    (target_id, normalized, now, now),
+                )
+            else:
+                target_id = row["id"]
+                conn.execute(
+                    "UPDATE users SET role = 'ADMIN', auth_provider = 'admin', "
+                    "status = 'active', updated_at = ? WHERE id = ?",
+                    (now, target_id),
+                )
+            conn.execute(
+                "UPDATE users SET role = 'USER', updated_at = ? "
+                "WHERE role = 'ADMIN' AND id != ?",
+                (now, target_id),
+            )
+            fresh = conn.execute("SELECT * FROM users WHERE id = ?", (target_id,)).fetchone()
+        return _row_to_user(fresh)
+
+    def delete_user(self, user_id: str) -> bool:
+        """Permanently delete one account and every row scoped to it."""
+        if not user_id:
+            return False
+        tables = (
+            "messages",
+            "conversations",
+            "audit_log",
+            "pending_actions",
+            "known_recipients",
+            "reminders",
+            "notes",
+            "usage_daily",
+            "sent_emails",
+            "email_replies",
+            "user_settings",
+            "user_credentials",
+            "api_credentials",
+            "api_usage",
+            "oauth_tokens",
+            "user_sessions",
+            "oauth_states",
+        )
+        with self.db.connect() as conn:
+            exists = conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone()
+            if exists is None:
+                return False
+            for table in tables:
+                try:
+                    conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+                except sqlite3.OperationalError:
+                    # Optional table on a very old database; ignore and continue.
+                    continue
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        return True
+
     def touch_login(self, user_id: str) -> None:
         now = utc_iso()
         with self.db.connect() as conn:

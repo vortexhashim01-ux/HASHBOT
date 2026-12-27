@@ -8,8 +8,10 @@ import html
 import streamlit as st
 
 import hashbot.theme as theme
+from hashbot.apis.providers import get_provider
 from hashbot.app_context import AppContext
-from hashbot.auth.models import User
+from hashbot.auth.models import ADMIN, USER, User
+from hashbot.auth.policy import require_page
 from hashbot.config.settings import PROJECT_ROOT, Settings, get_settings, invalidate_settings
 from hashbot.core.timeutil import human_dt
 from hashbot.google.oauth import CONNECT_SCOPES
@@ -108,19 +110,37 @@ def sign_out() -> None:
     st.rerun()
 
 
-def page(title: str, icon: str | None = None, *, admin_only: bool = False) -> AppContext:
+def page(
+    title: str,
+    icon: str | None = None,
+    *,
+    page_key: str | None = None,
+    admin_only: bool = False,
+    user_only: bool = False,
+) -> AppContext:
     """Shared page preamble: configuration, sign-in check, RBAC, sidebar.
 
     The role check happens on the server for every script run. Hiding a nav item
-    is only cosmetic; this function is the actual gate.
+    is only cosmetic; this function is the actual gate. ``page_key`` must match
+    the key in ``hashbot.auth.policy`` so a page cannot be opened by a role that
+    the router would not show it to.
     """
     setup_page(title, icon)
     user = current_user()
     if user is None:
         st.error("Your session has ended. Please sign in again.")
         st.stop()
-    if admin_only and not user.is_admin:
+    key = page_key or title.strip().lower().replace(" ", "-")
+    try:
+        require_page(user.role, key)
+    except PermissionError as exc:
+        st.error(str(exc))
+        st.stop()
+    if admin_only and user.role != ADMIN:
         st.error("Administrator access is required for this page.")
+        st.stop()
+    if user_only and user.role != USER:
+        st.error("This page is for standard user accounts.")
         st.stop()
     if not guard_password(get_settings()):
         st.stop()
@@ -140,6 +160,13 @@ def sidebar_account(ctx: AppContext) -> None:
         st.caption(user.email)
         role_label = "ADMIN" if user.is_admin else "USER"
         st.caption(f"Role: {role_label}")
+        info = ctx.credential_info()
+        if info["configured"]:
+            st.caption(
+                f"AI key: {info['provider_name']} - {info['key_source_label'].lower()}"
+            )
+        else:
+            st.caption("AI key: not configured")
         connection = ctx.google_connection()
         if connection.connected:
             st.caption(f"Google: {connection.account_email or 'connected'}")
@@ -267,27 +294,66 @@ def google_banner(ctx: AppContext) -> None:
         )
 
 
-def llm_missing_banner(provider: str = "gemini") -> None:
-    if provider == "anthropic":
+def api_configuration_link(label: str = "Open My API Configuration", *, key: str = "go_api_keys_link") -> None:
+    """Button that jumps to the personal API configuration page (if registered)."""
+    if st.button(label, key=key, width="stretch"):
+        try:
+            st.switch_page("pages/10_My_API_Configuration.py")
+        except Exception:  # noqa: BLE001 - page not registered in a bare test
+            pass
+
+
+def get_api_key_link(provider: str, *, label: str = "Get API Key ↗", key: str | None = None) -> None:
+    """Official provider key page as a plain external link (constant URL)."""
+    info = get_provider(provider)
+    st.markdown(
+        f'<a class="hb-key-get" href="{html.escape(info.console_url)}" '
+        f'target="_blank" rel="noopener noreferrer">'
+        f'{html.escape(label)}</a>',
+        unsafe_allow_html=True,
+    )
+
+
+def llm_missing_banner(ctx: AppContext | None = None, provider: str | None = None) -> None:
+    """Actionable message when this account has no usable AI key.
+
+    It never falls back to another account's key: a normal USER is sent to
+    their own My API Configuration page, and an ADMIN may also see the
+    app-level ``.env`` option.
+    """
+    if ctx is None:
+        selected = (provider or "gemini").strip().lower()
+        info = get_provider(selected)
         st.warning(
-            "**HASHBOT needs an Anthropic API key before it can chat.**\n\n"
-            "1. Copy `.env.example` to `.env` (if you have not already).\n"
-            "2. Open `.env` and set `ANTHROPIC_API_KEY=sk-ant-...`.\n"
-            "3. Restart the app.\n\n"
-            "Get a key at platform.claude.com -> Settings -> API keys. API billing is separate "
-            "from a claude.ai subscription."
+            f"**HASHBOT needs a {info.name} API key before it can chat.**\n\n"
+            f"Open **My API Configuration**, paste your own key and click **Save key**. "
+            f"Get a key at {info.console_url}."
         )
         return
-    st.warning(
-        "**HASHBOT needs a free Gemini API key before it can chat.**\n\n"
-        "1. Go to **aistudio.google.com/apikey** and click **Create API key** "
-        "(no card needed).\n"
-        "2. Open `.env` and set `GEMINI_API_KEY=` followed by the key "
-        "(it usually starts with `AIza` or `AQ.`).\n"
-        "3. Click **Reload .env** in the sidebar, or restart the app.\n\n"
-        "On the free tier Google may use your content to improve its products. "
-        "The paid tier opts out."
-    )
+
+    selected = ctx.settings.llm_provider
+    info = get_provider(selected)
+    message = ctx.missing_llm_message()
+    lines = [message]
+    if ctx.user is not None and ctx.user.role == ADMIN:
+        lines.append(
+            "As the administrator you can save your own key on My API Configuration (it takes "
+            f"priority), or set `{info.key_env}` in `.env` as the app-level key."
+        )
+    else:
+        lines.append(
+            f"1. Click **Get API Key** below to open the official {info.console_label} page.\n"
+            "2. Create and copy your key.\n"
+            "3. Open **My API Configuration**, paste it into the "
+            f"{info.name} field and click **Save key**.\n"
+            "4. Click **Test Connection** to confirm it works."
+        )
+    st.warning("**Your own API key is needed before chat and automations can run.**\n\n" + "\n\n".join(lines))
+    left, right = st.columns(2)
+    with left:
+        api_configuration_link(key="missing_key_open_config")
+    with right:
+        get_api_key_link(selected, key="missing_key_get_key")
 
 
 def reminder_list(ctx: AppContext, limit: int = 5) -> None:

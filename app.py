@@ -7,9 +7,12 @@ server-side session is valid, then registers only the pages that role may open.
 Each page repeats the check through ``hashbot.ui.page``; manually requesting an
 admin URL therefore fails even if the sidebar were bypassed.
 
-Admin navigation:  Chat, Tasks, Approvals, Activity Log, Environment & APIs,
-                   Settings, Replies, Users
-User navigation:   Chat, Approvals, Replies, Settings
+Admin navigation (the single configured administrator):
+    Admin Dashboard, Chat, Tasks, Approvals, Replies, Activity Log,
+    Admin API Management, My API Configuration, Environment & APIs, Settings,
+    Users
+User navigation (normal accounts):
+    Dashboard, Chat, Tasks, Approvals, Replies, My API Configuration, Settings
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from dataclasses import dataclass
 import streamlit as st
 
 import hashbot.ui as ui
-from hashbot.auth.policy import allowed_page_keys
+from hashbot.auth.policy import allowed_page_keys, default_page_key
 from hashbot.auth.service import AuthService
 from hashbot.auth.web import flash_google_message, handle_oauth_callback, render_login
 from hashbot.config.settings import get_settings
@@ -34,24 +37,54 @@ class PageDef:
 
 
 PAGES: dict[str, PageDef] = {
+    "admin-dashboard": PageDef(
+        "admin-dashboard", "pages/8_Admin_Dashboard.py", "Admin Dashboard", "🛡️"
+    ),
+    "dashboard": PageDef("dashboard", "pages/9_My_Dashboard.py", "Dashboard", "🏠"),
     "chat": PageDef("chat", "pages/0_Chat.py", "Chat", "💬"),
     "tasks": PageDef("tasks", "pages/1_Tasks.py", "Tasks", "✅"),
     "approvals": PageDef("approvals", "pages/2_Approvals.py", "Approvals", "🔐"),
+    "replies": PageDef("replies", "pages/6_Replies.py", "Replies", "📨"),
     "activity-log": PageDef(
         "activity-log", "pages/3_Activity_Log.py", "Activity Log", "📜"
     ),
+    "admin-api": PageDef(
+        "admin-api", "pages/11_Admin_API_Management.py", "Admin API Management", "📊"
+    ),
+    "api-keys": PageDef(
+        "api-keys", "pages/10_My_API_Configuration.py", "My API Configuration", "🔑"
+    ),
     "environment": PageDef(
-        "environment", "pages/4_Environment_and_APIs.py", "Environment & APIs", "🔑"
+        "environment", "pages/4_Environment_and_APIs.py", "Environment & APIs", "🧩"
     ),
     "settings": PageDef("settings", "pages/5_Settings.py", "Settings", "⚙️"),
-    "replies": PageDef("replies", "pages/6_Replies.py", "Replies", "📨"),
     "users": PageDef("users", "pages/7_Users.py", "Users", "👥"),
 }
 
+#: Order of the sidebar groups inside one role (only allowed pages are added).
+_NAV_ORDER: tuple[str, ...] = (
+    "admin-dashboard",
+    "dashboard",
+    "chat",
+    "tasks",
+    "approvals",
+    "replies",
+    "activity-log",
+    "admin-api",
+    "api-keys",
+    "environment",
+    "settings",
+    "users",
+)
+
 
 def build_navigation(role: str) -> list[st.Page]:
+    allowed = set(allowed_page_keys(role))
+    default_key = default_page_key(role)
     pages: list[st.Page] = []
-    for key in allowed_page_keys(role):
+    for key in _NAV_ORDER:
+        if key not in allowed:
+            continue
         definition = PAGES[key]
         pages.append(
             st.Page(
@@ -59,7 +92,7 @@ def build_navigation(role: str) -> list[st.Page]:
                 title=definition.title,
                 icon=definition.icon,
                 url_path=definition.key,
-                default=key == "chat",
+                default=key == default_key,
             )
         )
     return pages

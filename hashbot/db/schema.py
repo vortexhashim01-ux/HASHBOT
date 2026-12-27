@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS users (
     email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
     display_name  TEXT NOT NULL DEFAULT '',
     role          TEXT NOT NULL DEFAULT 'USER' CHECK (role IN ('ADMIN', 'USER')),
-    auth_provider TEXT NOT NULL DEFAULT 'google' CHECK (auth_provider IN ('google', 'admin')),
+    auth_provider TEXT NOT NULL DEFAULT 'google'
+                  CHECK (auth_provider IN ('google', 'admin', 'password')),
     status        TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
     google_sub    TEXT,
     avatar_url    TEXT NOT NULL DEFAULT '',
@@ -37,6 +38,56 @@ CREATE TABLE IF NOT EXISTS users (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)
     WHERE google_sub IS NOT NULL;
+
+-- Argon2id password hash for accounts that register with email + password.
+-- Kept in its own table so a user row never carries a hash by accident and so
+-- Google-only accounts simply have no row here.
+CREATE TABLE IF NOT EXISTS user_credentials (
+    user_id       TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+
+-- Personal AI provider API keys. Ciphertext only (Fernet); the UI only ever
+-- sees metadata such as the last-4 hint and the last connection test result.
+CREATE TABLE IF NOT EXISTS api_credentials (
+    user_id           TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider          TEXT NOT NULL CHECK (provider IN ('gemini', 'anthropic')),
+    key_ciphertext    TEXT NOT NULL,
+    key_hint          TEXT NOT NULL DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'untested'
+                      CHECK (status IN ('untested', 'connected', 'failed')),
+    last_tested_at    TEXT,
+    last_test_ok      INTEGER,
+    last_test_message TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL,
+    PRIMARY KEY (user_id, provider)
+);
+
+-- HASHBOT-tracked LLM request telemetry. This is our own measurement of calls
+-- made through HASHBOT; it is separate from (and never presented as) provider
+-- billing or provider-reported quota data.
+CREATE TABLE IF NOT EXISTS api_usage (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id           TEXT NOT NULL DEFAULT '',
+    ts                TEXT NOT NULL,
+    provider          TEXT NOT NULL,
+    model             TEXT NOT NULL DEFAULT '',
+    source            TEXT NOT NULL DEFAULT 'chat',
+    credential_source TEXT NOT NULL DEFAULT 'personal',
+    ok                INTEGER NOT NULL DEFAULT 0,
+    status            TEXT NOT NULL DEFAULT 'error',
+    http_status       INTEGER,
+    error_type        TEXT NOT NULL DEFAULT '',
+    error_message     TEXT NOT NULL DEFAULT '',
+    latency_ms        INTEGER NOT NULL DEFAULT 0,
+    input_tokens      INTEGER NOT NULL DEFAULT 0,
+    output_tokens     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_api_usage_ts ON api_usage(ts);
+CREATE INDEX IF NOT EXISTS idx_api_usage_user_ts ON api_usage(user_id, ts);
 
 -- Server-side sessions. The browser only ever holds a random token in
 -- Streamlit's server-side session state; the database stores its SHA-256 hash.
@@ -328,8 +379,57 @@ def _rebuild_usage_daily(conn: sqlite3.Connection) -> None:
     )
 
 
+def _rebuild_users_for_password_auth(conn: sqlite3.Connection) -> None:
+    """Add 'password' to the users.auth_provider CHECK constraint on old files.
+
+    SQLite cannot alter a CHECK constraint in place, so the table is copied
+    into a new one with the same columns and swapped in. This runs with
+    foreign keys switched off by ``init_db``; child tables keep referencing
+    the table name ``users``, which exists again once the swap is done.
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'"
+    ).fetchone()
+    if row is None or not row["sql"] or "'password'" in row["sql"]:
+        return
+    conn.executescript(
+        """
+        CREATE TABLE users_new (
+            id            TEXT PRIMARY KEY,
+            email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            display_name  TEXT NOT NULL DEFAULT '',
+            role          TEXT NOT NULL DEFAULT 'USER' CHECK (role IN ('ADMIN', 'USER')),
+            auth_provider TEXT NOT NULL DEFAULT 'google'
+                          CHECK (auth_provider IN ('google', 'admin', 'password')),
+            status        TEXT NOT NULL DEFAULT 'active'
+                          CHECK (status IN ('active', 'disabled')),
+            google_sub    TEXT,
+            avatar_url    TEXT NOT NULL DEFAULT '',
+            created_at    TEXT NOT NULL,
+            updated_at    TEXT NOT NULL,
+            last_login_at TEXT
+        );
+        INSERT INTO users_new
+            (id, email, display_name, role, auth_provider, status, google_sub,
+             avatar_url, created_at, updated_at, last_login_at)
+            SELECT id, email, display_name, role, auth_provider, status, google_sub,
+                   avatar_url, created_at, updated_at, last_login_at
+            FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_new RENAME TO users;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)
+            WHERE google_sub IS NOT NULL;
+        """
+    )
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     """Bring an existing database up to the multi-user schema. Idempotent."""
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+    ).fetchone():
+        _rebuild_users_for_password_auth(conn)
+
     for table in _SCOPED_TABLES:
         if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
@@ -397,6 +497,10 @@ def init_db(path: str | Path) -> Database:
     db = Database(path)
     db.path.parent.mkdir(parents=True, exist_ok=True)
     with db.connect() as conn:
+        # Foreign keys must be off while a table is rebuilt in migrate(); the
+        # pragma is a no-op inside a transaction, so set it before any writes.
+        conn.execute("PRAGMA foreign_keys=OFF")
         conn.executescript(SCHEMA_SQL)
         migrate(conn)
+        conn.execute("PRAGMA foreign_keys=ON")
     return db

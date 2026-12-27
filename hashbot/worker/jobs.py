@@ -224,7 +224,7 @@ def check_replies(settings: Settings, repos: Repositories, ctx=None) -> str:  # 
         ctx.settings,
         ctx.repos,
         gmail=gmail,
-        llm=ctx.llm(),
+        llm=ctx.llm(source="reply"),
         registry=ctx.build_registry(),
     )
     return result.detail or result.summary()

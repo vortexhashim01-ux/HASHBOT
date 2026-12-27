@@ -699,25 +699,80 @@ textarea:focus-visible,
 body:has(.hb-auth-marker) [data-testid="stSidebar"] {
   display: none;
 }
+body:has(.hb-auth-marker) [data-testid="stHeader"] {
+  display: none;
+}
 body:has(.hb-auth-marker) [data-testid="stMainBlockContainer"] {
-  max-width: 760px;
+  max-width: 900px;
   margin: 0 auto;
-  padding-top: 3.5rem;
+  padding-top: 2.75rem;
 }
 .st-key-hb_auth_card {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.055),
-    rgba(255, 255, 255, 0.025)
-  );
-  border: 1px solid var(--hb-line);
-  border-radius: 24px;
-  padding: 2rem 2.25rem 1.6rem;
-  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(18px);
+  background:
+    radial-gradient(520px 220px at 12% -8%, rgba(143, 168, 255, 0.16), transparent 70%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.025));
+  border: 1px solid var(--hb-line-strong);
+  border-radius: 26px;
+  padding: 2rem 2.3rem 1.7rem;
+  box-shadow: 0 34px 100px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+}
+.st-key-hb_auth_card [data-testid="stImage"] img {
+  max-height: 62px;
+  width: auto;
+  margin: 0 auto 0.35rem;
+  display: block;
+  filter: brightness(0) invert(1);
+}
+.hb-auth-wordmark {
+  font-size: 1.6rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-align: center;
+  color: var(--hb-text);
+  margin-bottom: 0.4rem;
+}
+.hb-auth-heading {
+  text-align: center;
+  font-size: clamp(1.35rem, 2.6vw, 1.7rem);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--hb-text);
+  margin-top: 0.2rem;
+}
+.hb-auth-sub {
+  text-align: center;
+  color: var(--hb-muted);
+  font-size: 0.9rem;
+  line-height: 1.55;
+  max-width: 34rem;
+  margin: 0.35rem auto 1.1rem;
+}
+.st-key-hb_auth_card [data-testid="stTabs"] [role="tablist"] {
+  justify-content: center;
+  margin-bottom: 0.35rem;
 }
 .st-key-hb_auth_card [data-testid="stTabs"] button {
   font-weight: 500;
+  flex: 1 1 0;
+  justify-content: center;
+}
+.hb-auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1rem 0 0.35rem;
+  color: var(--hb-muted);
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+}
+.hb-auth-divider::before,
+.hb-auth-divider::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--hb-line);
 }
 .hb-oauth-btn {
   display: flex;
@@ -755,10 +810,93 @@ body:has(.hb-auth-marker) [data-testid="stMainBlockContainer"] {
   color: #4285f4;
 }
 @media (max-width: 640px) {
-  .st-key-hb_auth_card {
-    padding: 1.4rem 1.1rem 1.1rem;
-    border-radius: 18px;
+  body:has(.hb-auth-marker) [data-testid="stMainBlockContainer"] {
+    padding-top: 1.2rem;
   }
+  .st-key-hb_auth_card {
+    padding: 1.4rem 1.05rem 1.1rem;
+    border-radius: 20px;
+  }
+}
+
+/* ===========================================================================
+   Provider cards and API key links
+   ---------------------------------------------------------------------------
+   Used on My API Configuration and the admin monitoring pages. Provider logos
+   are constant inline SVGs from hashbot/apis/providers.py.
+   =========================================================================== */
+[class*="st-key-hb_provider_"] {
+  background: var(--hb-glass);
+  border: 1px solid var(--hb-line);
+  border-radius: var(--hb-radius-card);
+  padding: 0.4rem 0.35rem;
+}
+.hb-provider-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.15rem;
+}
+.hb-provider-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  flex: 0 0 46px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--hb-line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.hb-provider-title {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.hb-provider-title strong {
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--hb-text);
+}
+.hb-provider-tag {
+  font-size: 0.78rem;
+  color: var(--hb-muted);
+}
+.st-key-hb_api_effective {
+  background: rgba(143, 168, 255, 0.07);
+  border: 1px solid rgba(143, 168, 255, 0.28);
+  border-radius: var(--hb-radius-card);
+  padding: 0.85rem 1rem;
+}
+.hb-key-get {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.15rem;
+  margin: 0.25rem 0 0.15rem;
+  padding: 0.5rem 0.85rem;
+  border-radius: var(--hb-radius-btn);
+  background: var(--hb-tint);
+  border: 1px solid rgba(143, 168, 255, 0.35);
+  color: var(--hb-text) !important;
+  font-weight: 600;
+  font-size: 0.92rem;
+  text-decoration: none !important;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.hb-key-get:hover {
+  background: var(--hb-tint-strong);
+  border-color: var(--hb-accent);
+}
+.hb-key-get:focus-visible {
+  outline: 2px solid var(--hb-accent);
+  outline-offset: 2px;
+}
+.hb-key-get-sub {
+  font-weight: 400;
+  font-size: 0.8rem;
+  color: var(--hb-muted);
 }
 
 /* ===========================================================================
