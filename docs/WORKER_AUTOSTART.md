@@ -1,12 +1,14 @@
 # Running the worker automatically
 
-`start.bat` / `start.sh` already starts the background worker together with the
-web app, and stops both when you press Ctrl+C. You only need this page if you
-want the worker to survive closing the launcher window or to start at login
-(for example on a small always-on machine).
+`START_HASHBOT.bat`, `run.bat`, `start.bat` and `start.sh` already start the
+background worker together with the web app, and stop both when you press
+Ctrl+C. You only need this page if you want the worker to survive closing the
+launcher window or to start at login (for example on a small always-on
+machine).
 
-The worker must keep running for reminders and the daily briefing. Pick one of
-the options below.
+The worker must keep running for reminders, the daily briefing and automatic
+email-reply checks (which use each account's own AI key). Pick one of the
+options below.
 
 ## Windows Task Scheduler
 

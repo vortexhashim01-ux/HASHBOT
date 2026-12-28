@@ -18,10 +18,16 @@ Run these from the project folder after the first start (or after
 .venv/bin/python -m ruff check .
 ```
 
-The suite covers authentication and roles, per-user data isolation, the approval
-gate, conversation history, timezones, slot finding, secrets scrubbing, email
-validation, settings precedence, the Gemini client, logo assets, the worker and
-the launcher/wizard (`tests/test_launch.py`).
+The suite covers authentication and roles (`test_auth.py`), registration,
+single-admin enforcement, Google refusal and account removal
+(`test_accounts.py`), per-user data isolation (`test_user_isolation.py`),
+personal API key encryption/catalog/probes/guards/credential resolution and
+admin non-leakage (`test_api_keys.py`), launchers (`test_launchers.py`), the
+approval gate, conversation history, timezones, slot finding, secrets
+scrubbing, email validation, settings precedence, the Gemini client, logo
+assets, the worker and the launcher/wizard. Tests use temporary databases and a
+generated Fernet key; they do not make live AI or Google network calls and do
+not touch the real `hashbot.db` or `.env`.
 
 ### Terminal health report
 
@@ -34,19 +40,26 @@ It prints the same report as the **Environment & APIs** page and exits with code
 
 ### Check the launcher wiring end to end
 
+`START_HASHBOT.bat` is the double-click wrapper around `run.bat`; both delegate
+to `python -m hashbot.launch`. `start.bat` / `start.sh` remain supported and use
+the same launcher.
+
 ```powershell
+# 0. Launcher help works from anywhere and prints no secrets (automated in test_launchers.py)
+cmd /c run.bat --help
+
 # 1. Start (background worker + web app in one window)
-.\start.bat --no-browser
+.\run.bat --no-browser
 
 # 2. Health and page (in another terminal)
 curl.exe -sS http://localhost:8501/_stcore/health     # -> ok
 curl.exe -sS -o NUL -w "%{http_code}`n" http://localhost:8501/   # -> 200
 
 # 3. Starting again should say it is already running (exit code 0)
-.\start.bat --no-browser
+.\run.bat --no-browser
 
 # 4. Stop both processes and free the port
-.\stop.bat
+.\run.bat stop
 ```
 
 Expected after step 4: `[HASHBOT] Stopped: worker, web app.`, no `python`
@@ -57,13 +70,15 @@ Other error paths worth checking:
 
 | Scenario | Expected behaviour |
 |---|---|
-| `start.bat` with `.env` missing | Creates `.env` from `.env.example`; in a terminal asks the wizard questions |
-| `start.bat` with `GEMINI_API_KEY` empty and no terminal | Clear "cannot start" list naming `GEMINI_API_KEY`, exit code 2 |
-| `start.bat setup` in a non-interactive shell | Helpful message explaining it needs a terminal, exit code 2 |
+| `run.bat` / `START_HASHBOT.bat` with `.env` missing | Creates `.env` from `.env.example`; in an interactive terminal asks the wizard questions |
+| Launcher with `GEMINI_API_KEY` empty and no terminal | Clear "cannot start" list naming `GEMINI_API_KEY`, exit code 2 |
+| `run.bat setup` in a non-interactive shell | Helpful message explaining it needs a terminal, exit code 2 |
+| Python 3.11+ missing | Clear install instructions naming Python 3.11+, non-zero exit code |
 | Port already used by another program | Clear message naming the port and suggesting `--port 8502`, exit code 2 |
-| `start.bat stop` when nothing is running | "Nothing to stop: HASHBOT is not running.", exit code 0 |
-| Delete `.venv` and run `start.bat` | Recreates `.venv`, installs pinned packages once, then starts |
-| Second `start.bat` after a successful install | Does **not** run pip; starts immediately |
+| `run.bat stop` when nothing is running | "Nothing to stop: HASHBOT is not running.", exit code 0 |
+| Delete `.venv` and run `START_HASHBOT.bat` | Recreates `.venv`, installs pinned packages once, then starts |
+| Second run after a successful install | Does **not** run pip; starts immediately |
+| `START_HASHBOT.bat` with `HASHBOT_NO_PAUSE=1` | Prints `[HASHBOT] HASHBOT stopped.` (or the error code) and exits without waiting for a key press |
 
 ## Manual testing checklist
 
@@ -72,37 +87,98 @@ holds if you switch `LLM_PROVIDER=anthropic`.)
 
 ### Accounts and roles
 
-- [ ] Opening HASHBOT signed out shows the HASHBOT logo, **Continue with Google**
-      and an **Admin login** tab (no dashboard content, no data)
-- [ ] Admin login with the configured email and correct password opens the
-      ADMIN dashboard and the sidebar shows **Role: ADMIN**
-- [ ] Wrong admin password shows "The email or password is incorrect", stays on
-      the sign-in page, and repeated failures are throttled
-- [ ] **Continue with Google** with a non-admin address creates an account and
-      the sidebar shows **Role: USER** with only Chat, Approvals, Replies, Settings
-- [ ] **Continue with Google** using the configured admin address is refused and
-      told to use Admin login
-- [ ] As a USER, opening the Tasks, Activity Log, Environment & APIs or Users URL
-      directly shows "Administrator access is required for this page."
+- [ ] Opening HASHBOT signed out shows one neutral card with the HASHBOT logo, a
+      short description, **Sign in** / **Create account** tabs, email/password
+      fields with show/hide and a Google button (no dashboard content, no data,
+      no admin-registration tab and no hint of which email is the admin)
+- [ ] **Sign in** with the configured admin email and correct password opens
+      **Admin Dashboard** and the sidebar shows **Role: ADMIN**
+- [ ] Wrong password (admin or user) shows "The email or password is incorrect.",
+      stays on the sign-in page, and repeated failures are throttled
+- [ ] **Create account** with a new email and a 12+ character password signs the
+      person in as **USER** on **Dashboard**; the sidebar lists only Dashboard,
+      Chat, Tasks, Approvals, Replies, Settings and My API Configuration
+- [ ] Registering the same email again, or the configured admin email, shows the
+      same "An account with this email already exists. Try signing in instead."
+- [ ] **Continue with Google** with a normal address creates/enters a USER
+      account; with the configured admin email or an email+password account it is
+      refused with "This account cannot sign in with Google. Use email and
+      password sign-in instead."
+- [ ] As a USER, opening `/admin-dashboard`, `/admin-api`, `/activity-log`,
+      `/environment` or `/users` directly is refused with an access error
 - [ ] **Log out** ends the session; the same browser cannot go back to a page
 - [ ] The admin's Users page lists accounts, roles, status and Google connection,
-      never passwords or tokens; disable/revoke-session work
+      never passwords or tokens; disable/re-enable and revoke-session work
+- [ ] Removing a non-admin account on Users deletes it and its data; the admin
+      account has no remove/disable action
+
+### Personal API keys (My API Configuration)
+
+- [ ] Both ADMIN and USER see **My API Configuration** with cards for Google
+      Gemini and Anthropic Claude, each with a logo, key field, show/hide,
+      status, **Get API Key ↗** and a beginner guide
+- [ ] **Get API Key ↗** opens the official page in a new tab:
+      <https://aistudio.google.com/app/apikey> and
+      <https://platform.claude.com/keys/api-keys>
+- [ ] Saving a key clears the input, shows a status and last-four hint to that
+      owner only, and never shows the full key again (not in the page, HTML,
+      URL, browser storage, logs or audit log)
+- [ ] **Test Connection** with a valid key reports Connected with a real
+      latency/result; with a bad key reports a clear, safe failure (rejected,
+      model not found, quota, timeout, network) without echoing the key
+- [ ] Testing a typed-but-unsaved key does not save it; testing with no saved
+      key refuses without calling the provider
+- [ ] Chat as a USER uses that user's own key. After removing the key, chat shows
+      the actionable "add your own key on My API Configuration" message and
+      never silently uses `.env` or another account's key
+- [ ] Two users saving different keys for the same provider each use only their
+      own; removing one key leaves the other user's key working
+- [ ] Changing `HASHBOT_TOKEN_ENCRYPTION_KEY` makes stored personal keys
+      unreadable with a clear "cannot be decrypted" message, not a traceback
+- [ ] Visit `sqlite3 hashbot.db "SELECT key_ciphertext FROM api_credentials"`:
+      values are Fernet ciphertext, never plaintext keys
+
+### Admin API management and monitoring
+
+- [ ] **Admin API Management** shows provider cards for Gemini/Anthropic, app-key
+      configured status, personal-key counts and connection-status counts
+- [ ] HASHBOT telemetry counts match real chat/reply calls; connection tests
+      appear separately and do not consume rate limits
+- [ ] Recent requests can be filtered by ok / error / rate_limited / cancelled /
+      errors and by provider; error messages contain no keys
+- [ ] Per-account usage shows each account's requests and key *status* only -
+      never a key value or a last-four hint
+- [ ] Changing **Rate limits** on the page (or `LLM_REQUESTS_PER_MINUTE` /
+      `LLM_DAILY_REQUEST_LIMIT`) is obeyed on the very next request without
+      restart, in the web app and worker
+- [ ] A blocked request shows "You have reached the HASHBOT limit..." and
+      `api_usage.status = 'rate_limited'`; blocked attempts do not count
+- [ ] Provider quotas, RPM/RPD, billing and spend read **Not available** - never
+      estimated
+- [ ] System health shows database status, worker heartbeat and app-key status;
+      recent events include key save/test/remove without any key hints
+- [ ] A USER cannot obtain any of this data through the UI or by calling the
+      admin API surface (covered by `tests/test_api_keys.py`)
 
 ### Isolation
 
-- [ ] Two different Google users each see only their own conversations, notes,
-      approvals and replies
+- [ ] Two different USER accounts each see only their own conversations, notes,
+      approvals, replies, API keys and usage
 - [ ] Each user connects a different Google account on Settings, and the account
       email shown matches the signed-in HASHBOT account
 - [ ] Disconnecting Google turns off Google tools for that user only; the other
       user keeps working
-- [ ] A USER cannot see the admin's legacy chats or task sheet
+- [ ] A USER cannot see the admin's legacy chats or shared task sheet, and an
+      admin screen never exposes another account's key or hint
+- [ ] A USER cannot reach `/admin-dashboard` or any ADMIN-only page even by URL
+      or by trying to edit request parameters / browser storage
 
 ### Foundation and configuration
 
-- [ ] `start.bat` (or `./start.sh`) opens the app and prints the URL
-- [ ] With no API key, the launcher explains what is missing (or the chat page
-      shows a friendly instruction), not a traceback
+- [ ] `START_HASHBOT.bat` / `run.bat` (or `./start.sh`) opens the app and prints
+      the URL
+- [ ] With no app-level API key, the launcher explains what is missing (or the
+      chat page shows a friendly instruction), not a traceback
 - [ ] Replies stream and markdown (lists, code blocks) renders
 - [ ] "What is today's date and what day is it?" is correct for your timezone
 - [ ] Reloading keeps conversations and messages
@@ -185,13 +261,19 @@ holds if you switch `LLM_PROVIDER=anthropic`.)
 
 - [ ] All tests pass and `ruff` is clean
 - [ ] A clean-machine install following the README works
-- [ ] `start.bat` / `start.sh` starts both services and prints the URL
-- [ ] `start.bat stop` / `./start.sh stop` stops both processes and frees the port
-- [ ] Running `start.bat` twice does not reinstall dependencies
+- [ ] `START_HASHBOT.bat` / `run.bat` / `start.bat` / `start.sh` start both
+      services and print the URL
+- [ ] `run.bat stop` / `stop.bat` / `start.sh stop` / `./stop.sh` stop both
+      processes and free the port
+- [ ] Running the launcher twice does not reinstall dependencies or start two
+      copies
 - [ ] A very long chat still remembers earlier facts
 - [ ] Exceeding `DAILY_MESSAGE_CAP` shows a friendly message and does not call
       the LLM
+- [ ] Exceeding `LLM_REQUESTS_PER_MINUTE` / `LLM_DAILY_REQUEST_LIMIT` shows the
+      HASHBOT limit message and does not call the provider
 - [ ] Setting `HASHBOT_ACCESS_PASSWORD` locks the app until the password is entered
+- [ ] Existing `start.bat` / `stop.bat` / `start.sh` / `stop.sh` still work
 - [ ] Every item in the final conversation script below behaves as described
 
 ### Final conversation script

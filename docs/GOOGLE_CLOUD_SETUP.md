@@ -1,8 +1,10 @@
 # Google Cloud setup (click by click)
 
-This is the optional part of HASHBOT. Skip it if you only want chat: the app
-picks up Google automatically when `credentials.json` and `GOOGLE_SHEET_ID` are
-present, and Google tools are simply not offered until then.
+This is the optional part of HASHBOT. Skip it if you only want chat and
+personal API keys: the app picks up Google automatically when
+`credentials.json` and `GOOGLE_SHEET_ID` are present, Google sign-in shows as
+unavailable without it, and Google tools are simply not offered until an
+account connects Google.
 
 > For the multi-user model (ADMIN + USER roles, per-user Google accounts,
 > redirect URIs for deployed apps), read **[MULTIUSER_SETUP.md](../MULTIUSER_SETUP.md)**
@@ -126,15 +128,19 @@ afterwards.
 
 ## 6. First sign-in
 
-1. Configure the administrator: run `start.bat setup` (Windows) or
-   `./start.sh setup` (macOS/Linux), or set `HASHBOT_ADMIN_EMAIL` and an
+1. Configure the administrator: run `run.bat setup` (or `start.bat setup` on
+   Windows) / `./start.sh setup` (macOS/Linux), or set `HASHBOT_ADMIN_EMAIL` and an
    Argon2id `HASHBOT_ADMIN_PASSWORD_HASH` in `.env` (generate it with
    `python -m hashbot.auth.cli hash-password`). See
    [MULTIUSER_SETUP.md](../MULTIUSER_SETUP.md#3-generate-the-admin-password-hash-and-encryption-key).
-2. Start HASHBOT. Use the **Admin login** tab for the admin dashboard, or
-   **Continue with Google** for a USER account.
+2. Start HASHBOT. Use the **Sign in** tab with the configured admin email and
+   password for the Admin Dashboard. Normal accounts use **Create account**
+   (email + password) or **Continue with Google**; there is no separate admin
+   login tab, and Google sign-in never grants admin access.
 3. Every account connects its own Google account on **Settings -> Google
-   account**. Nothing is shared between accounts.
+   account**. Nothing is shared between accounts. Google tools and Google
+   sign-in are optional: without `credentials.json` the Google button shows as
+   unavailable and email + password accounts plus chat still work.
 4. On the first successful admin login, an existing `token.json` is imported
    into the admin's encrypted token row, so the previous Sheets/Calendar/Gmail
    access keeps working.

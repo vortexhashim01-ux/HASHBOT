@@ -45,8 +45,149 @@ def mark_chat_page() -> None:
 
 
 def welcome_block() -> None:
-    """Decorative empty-chat orb (constant markup from theme.py)."""
+    """Empty-chat prompt (constant markup from theme.py)."""
     theme.welcome_block()
+
+
+def narrow_page() -> None:
+    """Cap the content column width on form-centric pages."""
+    theme.mark_narrow_page()
+
+
+def stat_strip(items: list[tuple[str, object, str | None]]) -> None:
+    """Compact row of stats in one bordered surface (constant-safe markup).
+
+    Each item is ``(label, value, note)``. ``note`` may be ``None``. Values are
+    escaped, so stats can safely include names, counts or status words.
+    """
+    cells: list[str] = []
+    for label, value, note in items:
+        note_html = (
+            f'<div class="hb-stat-note">{html.escape(str(note))}</div>' if note else ""
+        )
+        cells.append(
+            '<div class="hb-stat">'
+            f"<dt>{html.escape(str(label))}</dt>"
+            f'<dd><div class="hb-stat-value">{html.escape(str(value))}</div>'
+            f"{note_html}</dd></div>"
+        )
+    st.markdown(f'<dl class="hb-stats">{"".join(cells)}</dl>', unsafe_allow_html=True)
+
+
+class Html(str):
+    """Pre-escaped HTML fragment for :func:`responsive_table` / :func:`record_list`."""
+
+
+def mono(value: object) -> Html:
+    """Monospace cell value for the responsive table/record helpers."""
+    return Html(f'<span class="hb-mono">{html.escape(str(value))}</span>')
+
+
+def _cell_html(value: object, empty: str = "—") -> str:
+    if isinstance(value, Html):
+        return str(value)
+    if value is None:
+        return html.escape(empty)
+    text = str(value)
+    if not text.strip():
+        return html.escape(empty)
+    return html.escape(text)
+
+
+def responsive_table(columns: list[tuple[str, str]], rows: list[list[object]]) -> None:
+    """Responsive record table: grid rows on desktop, labelled blocks on phones.
+
+    ``columns`` is ``[(label, css_track), ...]`` and each row is a list of cell
+    values in the same order. Plain values are escaped; wrap trusted markup in
+    :class:`Html`. At <=768px the header hides and each cell shows its label,
+    so no column is ever clipped or horizontally scrolled.
+    """
+    tracks = " ".join(track or "minmax(0, 1fr)" for _, track in columns)
+    head = "".join(
+        f'<span role="columnheader">{html.escape(label)}</span>' for label, _ in columns
+    )
+    body: list[str] = []
+    for row in rows:
+        cells = "".join(
+            f'<span class="hb-rtable-cell" role="cell" '
+            f'data-label="{html.escape(label)}">{_cell_html(value)}</span>'
+            for (label, _), value in zip(columns, row, strict=True)
+        )
+        body.append(f'<div class="hb-rtable-row" role="row">{cells}</div>')
+    st.markdown(
+        f'<div class="hb-rtable" role="table" style="--hb-cols: {tracks};">'
+        f'<div class="hb-rtable-head" role="row">{head}</div>'
+        f'{"".join(body)}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def record_list(records: list[dict[str, object]]) -> None:
+    """Stacked record cards for wide rows (requests, accounts, tasks).
+
+    Each record accepts ``title``, ``meta`` (list of short values), ``status``
+    (a status marker), ``facts`` (``[(label, value), ...]``) and ``note``
+    (optional error/detail text). Plain strings are escaped; use :class:`Html`
+    for pre-built markup.
+    """
+    cards: list[str] = []
+    for rec in records:
+        meta = "".join(
+            f'<span class="hb-rec-sub">{_cell_html(item)}</span>'
+            for item in rec.get("meta", [])  # type: ignore[union-attr]
+        )
+        status = rec.get("status")
+        status_html = (
+            f'<span class="hb-rec-status">{_cell_html(status)}</span>' if status else ""
+        )
+        detail = rec.get("detail")
+        detail_html = (
+            f'<p class="hb-rec-detail">{_cell_html(detail)}</p>' if detail else ""
+        )
+        facts = rec.get("facts") or []
+        facts_html = ""
+        if facts:
+            cells = "".join(
+                f"<div><dt>{html.escape(str(label))}</dt>"
+                f"<dd>{_cell_html(value)}</dd></div>"
+                for label, value in facts  # type: ignore[union-attr]
+            )
+            facts_html = f'<dl class="hb-rec-facts">{cells}</dl>'
+        note = rec.get("note")
+        note_html = (
+            f'<p class="hb-rec-note">{_cell_html(note)}</p>' if note else ""
+        )
+        cards.append(
+            '<article class="hb-rec">'
+            f'<div class="hb-rec-head">'
+            f'<div class="hb-rec-title">{_cell_html(rec.get("title", ""))}</div>'
+            f"{meta}{status_html}</div>"
+            f"{detail_html}{facts_html}{note_html}</article>"
+        )
+    st.markdown(f'<div class="hb-rec-list">{"".join(cards)}</div>', unsafe_allow_html=True)
+
+
+#: Maps a state word to the shared status-dot modifier class.
+_STATUS_MOD = {
+    "ok": "ok",
+    "connected": "ok",
+    "err": "err",
+    "error": "err",
+    "failed": "err",
+    "warn": "warn",
+    "warning": "warn",
+    "untested": "warn",
+}
+
+
+def status_html(label: str, kind: str = "muted") -> str:
+    """Dot + word status marker (escaped). ``kind`` is ok/err/warn/muted."""
+    mod = _STATUS_MOD.get(kind, "")
+    cls = f"hb-status hb-status--{mod}" if mod else "hb-status"
+    return (
+        f'<span class="{cls}"><span class="hb-dot"></span>'
+        f"{html.escape(label)}</span>"
+    )
 
 
 def apply_logo() -> None:
@@ -154,34 +295,49 @@ def sidebar_account(ctx: AppContext) -> None:
     user = ctx.user
     if user is None:
         return
+    info = ctx.credential_info()
+    if info["configured"]:
+        key_kind = "ok"
+        key_text = f"AI key: {info['provider_name']}"
+        if info["source"] == "app":
+            key_text += " (app fallback)"
+    else:
+        key_kind = "warn"
+        key_text = "AI key: not configured"
+    connection = ctx.google_connection()
+    if connection.connected:
+        google_kind = "ok"
+        google_text = f"Google: {connection.account_email or 'connected'}"
+    else:
+        google_kind = "muted"
+        google_text = "Google: not connected"
+    role_label = "ADMIN" if user.is_admin else "USER"
+
     with st.sidebar:
-        st.divider()
-        st.caption(f"**{user.name}**")
-        st.caption(user.email)
-        role_label = "ADMIN" if user.is_admin else "USER"
-        st.caption(f"Role: {role_label}")
-        info = ctx.credential_info()
-        if info["configured"]:
-            st.caption(
-                f"AI key: {info['provider_name']} - {info['key_source_label'].lower()}"
+        with st.container(key="hb_sidebar_account"):
+            st.markdown(
+                '<div class="hb-account">'
+                f'<div class="hb-account-name">{html.escape(user.name)}</div>'
+                f'<div class="hb-account-email">{html.escape(user.email)}</div>'
+                f'<div class="hb-account-row"><span class="hb-tag">{role_label}</span></div>'
+                f'<div class="hb-account-row">'
+                f'<span class="hb-dot hb-dot--{key_kind}"></span>{html.escape(key_text)}</div>'
+                f'<div class="hb-account-row">'
+                f'<span class="hb-dot hb-dot--{google_kind}"></span>'
+                f"{html.escape(google_text)}</div>"
+                "</div>",
+                unsafe_allow_html=True,
             )
-        else:
-            st.caption("AI key: not configured")
-        connection = ctx.google_connection()
-        if connection.connected:
-            st.caption(f"Google: {connection.account_email or 'connected'}")
-        else:
-            st.caption("Google: not connected")
-        left, right = st.columns(2)
-        with left:
-            if st.button("Log out", width="stretch", key="hashbot_logout"):
-                sign_out()
-        with right:
-            if st.button("Settings", width="stretch", key="hashbot_go_settings"):
-                try:
-                    st.switch_page("pages/5_Settings.py")
-                except Exception:  # noqa: BLE001 - page not registered in a bare test
-                    pass
+            left, right = st.columns(2)
+            with left:
+                if st.button("Log out", width="stretch", key="hashbot_logout"):
+                    sign_out()
+            with right:
+                if st.button("Settings", width="stretch", key="hashbot_go_settings"):
+                    try:
+                        st.switch_page("pages/5_Settings.py")
+                    except Exception:  # noqa: BLE001 - page not registered in a bare test
+                        pass
 
 
 # ------------------------------------------------------------ Google account
@@ -294,23 +450,37 @@ def google_banner(ctx: AppContext) -> None:
         )
 
 
-def api_configuration_link(label: str = "Open My API Configuration", *, key: str = "go_api_keys_link") -> None:
+def api_configuration_link(
+    label: str = "Open My API Configuration",
+    *,
+    key: str = "go_api_keys_link",
+    primary: bool = False,
+) -> None:
     """Button that jumps to the personal API configuration page (if registered)."""
-    if st.button(label, key=key, width="stretch"):
+    if st.button(
+        label,
+        key=key,
+        type="primary" if primary else "secondary",
+        width="stretch",
+    ):
         try:
             st.switch_page("pages/10_My_API_Configuration.py")
         except Exception:  # noqa: BLE001 - page not registered in a bare test
             pass
 
 
-def get_api_key_link(provider: str, *, label: str = "Get API Key ↗", key: str | None = None) -> None:
-    """Official provider key page as a plain external link (constant URL)."""
+def get_api_key_link(
+    provider: str, *, label: str = "Get API Key", key: str | None = None
+) -> None:
+    """Official provider key page as a secondary external-link button."""
     info = get_provider(provider)
-    st.markdown(
-        f'<a class="hb-key-get" href="{html.escape(info.console_url)}" '
-        f'target="_blank" rel="noopener noreferrer">'
-        f'{html.escape(label)}</a>',
-        unsafe_allow_html=True,
+    st.link_button(
+        label,
+        info.console_url,
+        icon=":material/open_in_new:",
+        icon_position="right",
+        key=key,
+        width="stretch",
     )
 
 
@@ -351,7 +521,7 @@ def llm_missing_banner(ctx: AppContext | None = None, provider: str | None = Non
     st.warning("**Your own API key is needed before chat and automations can run.**\n\n" + "\n\n".join(lines))
     left, right = st.columns(2)
     with left:
-        api_configuration_link(key="missing_key_open_config")
+        api_configuration_link(key="missing_key_open_config", primary=True)
     with right:
         get_api_key_link(selected, key="missing_key_get_key")
 

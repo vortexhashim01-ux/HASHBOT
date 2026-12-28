@@ -15,9 +15,9 @@ from hashbot.core.timeutil import human_dt, parse_iso
 from hashbot.tools.errors import ToolError
 
 # Replies are read from this user's own Gmail account only.
-ctx = ui.page("Replies", "📨", page_key="replies")
+ctx = ui.page("Replies", ":material/mark_email_read:", page_key="replies")
 
-st.title("📨 Replies")
+st.title("Replies")
 st.caption(
     "When someone answers an email HASHBOT sent, HASHBOT reads the reply, judges it and "
     "either answers it in the same thread or holds it for your approval."
@@ -79,7 +79,7 @@ with left:
         help="Runs the same check the background worker runs every few minutes.",
     )
 with right:
-    st.metric("Answered automatically today", auto_today)
+    ui.stat_strip([("Answered automatically today", auto_today, None)])
 
 if check:
     from hashbot.worker.jobs import check_replies
@@ -108,14 +108,13 @@ if not recent:
     st.info("No replies yet. This page fills in after someone answers an email HASHBOT sent.")
     st.stop()
 
-st.divider()
 st.subheader(f"Latest replies ({len(recent)})")
 
 BADGES = {
-    "auto_sent": "🟢 Answered automatically",
-    "held": "🟡 Waiting for your approval",
-    "failed": "🔴 Could not answer",
-    "skipped": "⚪ Skipped",
+    "auto_sent": "Answered automatically",
+    "held": "Waiting for your approval",
+    "failed": "Could not answer",
+    "skipped": "Skipped",
 }
 
 for reply in recent:
@@ -141,7 +140,11 @@ for reply in recent:
                 "This answer has not been sent. Approve or reject it on the Approvals page."
             )
             if reply.action_id:
-                st.page_link("pages/2_Approvals.py", label="Open Approvals", icon="🔐")
+                st.page_link(
+                    "pages/2_Approvals.py",
+                    label="Open Approvals",
+                    icon=":material/verified_user:",
+                )
         elif reply.decision == "auto_sent":
             st.caption("Sent inside the original thread. Nothing else to do.")
         elif reply.decision == "failed":

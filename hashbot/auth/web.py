@@ -34,6 +34,31 @@ _REGISTER_PASSWORD = "hashbot_register_password"
 _REGISTER_CONFIRM = "hashbot_register_confirm"
 _REGISTER_SHOW = "hashbot_register_show_password"
 
+#: Official Google "G" mark (constant inline SVG, no network request).
+_GOOGLE_G_SVG = (
+    '<svg viewBox="0 0 18 18" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">'
+    '<path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84'
+    'a4.14 4.14 0 0 1-1.8 2.72v2.26h2.91c1.7-1.57 2.69-3.88 2.69-6.62Z"/>'
+    '<path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.91-2.26'
+    'c-.81.54-1.84.86-3.05.86-2.34 0-4.33-1.58-5.04-3.71H.96v2.33'
+    'A9 9 0 0 0 9 18Z"/>'
+    '<path fill="#FBBC05" d="M3.96 10.71A5.4 5.4 0 0 1 3.68 9'
+    'c0-.6.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.82.96 4.04'
+    'l3-2.33Z"/>'
+    '<path fill="#EA4335" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.58'
+    'C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3 2.33C4.67 5.16 6.66 3.58 9 3.58Z"/>'
+    "</svg>"
+)
+
+#: Quiet info mark for the password-help note (same stroke style as app icons).
+_INFO_SVG = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" '
+    'xmlns="http://www.w3.org/2000/svg">'
+    '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.5h.01"/>'
+    "</svg>"
+)
+
 
 def _client_ip() -> str:
     try:
@@ -64,47 +89,48 @@ def _logo_block() -> None:
 
 
 def render_login(settings: Settings, auth: AuthService) -> None:
-    """Premium, responsive sign-in / create-account card."""
-    st.markdown('<span class="hb-auth-marker" aria-hidden="true"></span>', unsafe_allow_html=True)
-    _, middle, _ = st.columns([1, 1.15, 1])
-    with middle:
-        with st.container(key="hb_auth_card"):
-            _logo_block()
-            st.markdown(
-                '<div class="hb-auth-heading">Welcome back</div>'
-                '<div class="hb-auth-sub">'
-                "Your private AI assistant for chat, tasks, approvals, email replies and "
-                "personal automations. Sign in, or create your own account in a few seconds."
-                "</div>",
-                unsafe_allow_html=True,
-            )
+    """Responsive sign-in / create-account card.
 
-            error = st.session_state.pop(ERROR_KEY, None)
-            if error:
-                st.error(error)
+    The card is a single centred column (no column split), so it keeps its
+    width from ultrawide desktops down to phones.
+    """
+    st.markdown(
+        '<span class="hb-auth-marker" aria-hidden="true"></span>', unsafe_allow_html=True
+    )
+    with st.container(key="hb_auth_card"):
+        _logo_block()
+        st.markdown(
+            '<div class="hb-auth-heading">Welcome back</div>'
+            '<div class="hb-auth-sub">'
+            "Sign in to your workspace or create an account."
+            "</div>",
+            unsafe_allow_html=True,
+        )
 
-            sign_in_tab, create_tab = st.tabs(["Sign in", "Create account"])
-            with sign_in_tab:
-                _sign_in_form(auth)
-            with create_tab:
-                _create_account_form(auth)
+        error = st.session_state.pop(ERROR_KEY, None)
+        if error:
+            st.error(error)
 
-            st.markdown(
-                '<div class="hb-auth-divider"><span>or continue with</span></div>',
-                unsafe_allow_html=True,
-            )
-            _google_login_button(settings, auth)
-            st.caption(
-                "Google sign-in creates a standard USER account for this app. It never "
-                "grants administrator access."
-            )
+        sign_in_tab, create_tab = st.tabs(["Sign in", "Create account"])
+        with sign_in_tab:
+            _sign_in_form(auth)
+        with create_tab:
+            _create_account_form(auth)
 
-            st.caption(
-                "Sessions are kept on the server and expire after "
-                f"{settings.session_hours} hours or when you sign out. Password reset and "
-                "\"remember me\" are not offered by this local app; your administrator can "
-                "remove an account so you can create it again."
-            )
+        st.markdown(
+            '<div class="hb-auth-divider"><span>or continue with</span></div>',
+            unsafe_allow_html=True,
+        )
+        _google_login_button(settings, auth)
+
+        st.markdown(
+            '<p class="hb-auth-fineprint">'
+            "Sessions end after "
+            f"{int(settings.session_hours)} hours or on sign-out. "
+            "Google sign-in creates a standard USER account."
+            "</p>",
+            unsafe_allow_html=True,
+        )
 
 
 def _sign_in_form(auth: AuthService) -> None:
@@ -114,7 +140,10 @@ def _sign_in_form(auth: AuthService) -> None:
         key=_LOGIN_EMAIL,
         autocomplete="email",
     )
-    show = st.toggle("Show password", key=_LOGIN_SHOW)
+    # Read the switch value before the field is built, then place the switch
+    # visually right under the password field (its state is already updated
+    # when the interaction rerun starts).
+    show = bool(st.session_state.get(_LOGIN_SHOW, False))
     password = st.text_input(
         "Password",
         type="default" if show else "password",
@@ -122,12 +151,19 @@ def _sign_in_form(auth: AuthService) -> None:
         key=_LOGIN_PASSWORD,
         autocomplete="current-password",
     )
+    st.toggle("Show password", key=_LOGIN_SHOW)
     submitted = st.button(
         "Sign in", key="hashbot_login_submit", type="primary", width="stretch"
     )
-    st.caption(
-        "Forgot your password? This app does not store an email sender for resets, so ask "
-        "the person who runs this HASHBOT to remove your account and create it again."
+    st.markdown(
+        '<div class="hb-auth-note">'
+        f"{_INFO_SVG}"
+        "<div>"
+        '<span class="hb-auth-note-title">Forgot your password?</span>'
+        '<p class="hb-auth-note-body">Ask the administrator to remove your account, '
+        "then create it again. No reset link is sent.</p>"
+        "</div></div>",
+        unsafe_allow_html=True,
     )
     if not submitted:
         return
@@ -166,7 +202,7 @@ def _create_account_form(auth: AuthService) -> None:
         key=_REGISTER_EMAIL,
         autocomplete="email",
     )
-    show = st.toggle("Show passwords", key=_REGISTER_SHOW)
+    show = bool(st.session_state.get(_REGISTER_SHOW, False))
     password = st.text_input(
         "Password (at least 12 characters)",
         type="default" if show else "password",
@@ -181,6 +217,7 @@ def _create_account_form(auth: AuthService) -> None:
         key=_REGISTER_CONFIRM,
         autocomplete="new-password",
     )
+    st.toggle("Show passwords", key=_REGISTER_SHOW)
     submitted = st.button(
         "Create account", key="hashbot_register_submit", type="primary", width="stretch"
     )
@@ -218,7 +255,7 @@ def _create_account_form(auth: AuthService) -> None:
 
 
 def _google_login_button(settings: Settings, auth: AuthService) -> None:
-    """Official Google button when OAuth is configured, neutral text otherwise."""
+    """Official Google button when OAuth is configured, neutral note otherwise."""
     try:
         oauth = auth.google_oauth()
         ok, _message = oauth.configured()
@@ -235,7 +272,7 @@ def _google_login_button(settings: Settings, auth: AuthService) -> None:
 
     st.markdown(
         f'<a class="hb-oauth-btn hb-oauth-google" href="{html.escape(url)}" target="_self">'
-        '<span class="hb-google-g" aria-hidden="true">G</span> Continue with Google</a>',
+        f"{_GOOGLE_G_SVG}<span>Continue with Google</span></a>",
         unsafe_allow_html=True,
     )
 

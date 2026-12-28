@@ -5,33 +5,46 @@ account, never returned to the browser in full, and never written to the
 activity log, a URL or browser storage. This page only ever shows a last-four
 hint, the connection status and the last test message for the signed-in user's
 own keys.
+
+Google Gemini is the primary provider and the only one most people need.
+Anthropic Claude lives in a collapsed "Optional AI Provider" section and is
+never required for sign-up, sign-in or normal use.
 """
 
 from __future__ import annotations
 
+import html
+
 import streamlit as st
 
 import hashbot.ui as ui
-from hashbot.apis.providers import PROVIDER_ORDER, get_provider
+from hashbot.apis.providers import get_provider
 from hashbot.apis.vault import ApiKeyError
 from hashbot.core.timeutil import human_dt, parse_iso
 
-ctx = ui.page("My API Configuration", "🔑", page_key="api-keys")
+ctx = ui.page("My API Configuration", ":material/key:", page_key="api-keys")
 user = ctx.user
 assert user is not None
 service = ctx.api_keys
 
 # Clear inputs requested by the previous action BEFORE the widgets are created.
+# Rotating the widget key forces a fresh, empty field: merely deleting the
+# session-state entry leaves the browser's old typed value in place, which
+# would keep the full secret visible in the input after Save / Test.
 for stale_key in st.session_state.pop("api_clear_inputs", []):
+    st.session_state[f"key_input_gen_{stale_key}"] = (
+        int(st.session_state.get(f"key_input_gen_{stale_key}", 0)) + 1
+    )
     st.session_state.pop(f"key_input_{stale_key}", None)
     st.session_state.pop(f"show_key_{stale_key}", None)
 
-st.title("🔑 My API Configuration")
+ui.narrow_page()
+
+st.title("My API Configuration")
 st.caption(
-    "Connect your own AI provider key. Your key is stored encrypted for your account only, "
-    "is never shown in full again, and is never used for anyone else or taken from another "
-    "account. HASHBOT uses it for your chat, email replies, briefing wording and other "
-    "automations."
+    "Connect your own AI provider key. HASHBOT uses it only for your account: chat and "
+    "automatic email replies (including the background reply checker). The key is stored "
+    "encrypted, never shown in full again, and never shared with another account."
 )
 
 flash = st.session_state.pop("api_config_flash", None)
@@ -40,86 +53,101 @@ if flash:
     (st.success if kind == "success" else st.error)(message)
 
 credential = ctx.credential_info()
-if credential["configured"]:
-    with st.container(border=True, key="hb_api_effective"):
+with st.container(key="hb_api_effective"):
+    if credential["configured"]:
         st.markdown(
-            f"**Active for your account:** {credential['provider_name']} "
-            f"(`{credential['model']}`) using **{credential['key_source_label']}**."
+            '<div class="hb-effective">'
+            '<span class="hb-effective-label">ACTIVE FOR YOUR ACCOUNT</span>'
+            f'<span class="hb-effective-value">{html.escape(credential["provider_name"])}'
+            f' <code>{html.escape(str(credential["model"]))}</code></span>'
+            f'<span class="hb-mono">via {html.escape(credential["key_source_label"])}</span>'
+            + (
+                f'<p class="hb-effective-detail">{html.escape(credential["fallback_note"])}</p>'
+                if credential["fallback_note"]
+                else ""
+            )
+            + "</div>",
+            unsafe_allow_html=True,
         )
-        if credential["fallback_note"]:
-            st.info(credential["fallback_note"])
         if credential["source"] == "app":
             st.caption(
                 "Administrator note: you have not saved a personal key for the selected "
-                "provider, so the app-level `.env` key is being used. Save your own key below "
-                "to take priority over `.env`."
+                "provider, so the app-level `.env` key is being used. Save your own key "
+                "below to take priority over `.env`."
             )
-else:
-    st.warning(
-        "**No usable AI key for your account yet.** "
-        + (credential["error"] or ctx.missing_llm_message())
-    )
-    st.caption(
-        "The selected provider is "
-        f"{credential['selected_provider_name']}. Follow the guide below to create a key, "
-        "then paste it into the matching card."
-    )
+    else:
+        st.warning(
+            "**No usable AI key for your account yet.** "
+            + (credential["error"] or ctx.missing_llm_message())
+        )
+        st.caption(
+            f"The selected provider is {credential['selected_provider_name']}. Follow the "
+            "steps below to create a key, then paste it into the card and save it."
+        )
 
-st.divider()
+_STATUS_KIND = {
+    "connected": "ok",
+    "failed": "err",
+    "untested": "warn",
+    "none": "muted",
+}
 
-PRIMARY = {"connected": "🟢", "failed": "🔴", "untested": "🟡", "none": "⚪"}
 
-
-def _status_line(status) -> str:  # noqa: ANN001 - CredentialStatus
-    icon = PRIMARY.get(status.status, "⚪")
+def _status_html(status) -> str:  # noqa: ANN001 - CredentialStatus
     if not status.configured:
-        return "⚪ Not configured yet"
-    return f"{icon} {status.label} · saved key ••••{status.hint}"
+        return ui.status_html("Not configured", "muted")
+    return ui.status_html(
+        f"{status.label} · saved key ••••{status.hint}",
+        _STATUS_KIND.get(status.status, "muted"),
+    )
 
 
-for provider_key in PROVIDER_ORDER:
+def _provider_block(provider_key: str, *, primary: bool = False) -> None:
     info = get_provider(provider_key)
     status = service.status(user.id, provider_key)
-    input_key = f"key_input_{provider_key}"
-    show_key = f"show_key_{provider_key}"
+    generation = int(st.session_state.get(f"key_input_gen_{provider_key}", 0))
+    input_key = (
+        f"key_input_{provider_key}" if generation == 0 else f"key_input_{provider_key}_{generation}"
+    )
 
     with st.container(border=True, key=f"hb_provider_{provider_key}"):
+        tag = '<span class="hb-tag">Primary</span>' if primary else ""
         st.markdown(
-            f'<div class="hb-provider-head">'
+            '<div class="hb-provider-head">'
             f'<span class="hb-provider-logo" style="--hb-provider-accent:{info.accent}">'
             f"{info.logo_svg}</span>"
-            f'<span class="hb-provider-title"><strong>{info.name}</strong>'
-            f'<span class="hb-provider-tag">{info.tagline}</span></span>'
-            f"</div>",
+            '<span class="hb-provider-title">'
+            f'<span class="hb-provider-name-row"><strong>{html.escape(info.name)}</strong>'
+            f"{tag}</span>"
+            f'<span class="hb-provider-meta">{html.escape(info.tagline)}</span>'
+            "</span>"
+            f'<span class="hb-provider-status">{_status_html(status)}</span>'
+            "</div>"
+            f'<p class="hb-provider-desc">{html.escape(info.description)}</p>',
             unsafe_allow_html=True,
         )
-        st.caption(info.description)
 
-        st.markdown(f"**Status:** {_status_line(status)}")
         if status.configured and status.last_tested_at:
             tested_at = human_dt(parse_iso(status.last_tested_at), ctx.settings.tz)
-            st.caption(f"Last tested: {tested_at}")
+            st.caption(f"Last tested {tested_at}")
             if status.last_test_message:
                 (st.success if status.last_test_ok else st.error)(status.last_test_message)
         elif status.configured:
-            st.caption("Saved but not tested yet. Click **Test Connection** to check it.")
+            st.caption("Saved but not tested yet. Select **Test Connection** to check it.")
 
-        left, right = st.columns([3, 1])
-        with right:
-            show = st.toggle("Show key while typing", key=show_key)
-        with left:
-            entered = st.text_input(
-                f"{info.name} API key",
-                type="default" if show else "password",
-                placeholder=info.placeholder,
-                key=input_key,
-                help=(
-                    f"{info.key_hint} The full value is never shown again after saving; "
-                    "only the last four characters are kept as a hint."
-                ),
-            )
+        entered = st.text_input(
+            f"{info.name} API key",
+            type="password",
+            placeholder=info.placeholder,
+            key=input_key,
+            help=(
+                f"{info.key_hint} Use the eye icon in the field to show or hide what you "
+                "type. After saving, the full value is never shown again; only the last "
+                "four characters are kept as a hint."
+            ),
+        )
 
-        col_save, col_test = st.columns(2)
+        col_save, col_test, col_get = st.columns(3, gap="small")
         with col_save:
             save_clicked = st.button(
                 "Save key",
@@ -137,6 +165,10 @@ for provider_key in PROVIDER_ORDER:
                     "typed without saving it; otherwise it tests your saved key."
                 ),
             )
+        with col_get:
+            ui.get_api_key_link(
+                provider_key, label="Get API Key", key=f"get_key_{provider_key}"
+            )
 
         if save_clicked:
             try:
@@ -148,7 +180,7 @@ for provider_key in PROVIDER_ORDER:
                     "success",
                     f"Saved your {info.name} key (ends with ••••{saved.hint}). "
                     "It is encrypted at rest; the full key is not shown again. "
-                    "Click Test Connection to check it.",
+                    "Select Test Connection to check it.",
                 )
                 st.session_state["api_clear_inputs"] = [provider_key]
             st.rerun()
@@ -160,7 +192,7 @@ for provider_key in PROVIDER_ORDER:
                     if typed:
                         result = service.test_entered_key(user, provider_key, typed)
                         source_note = (
-                            " Tested the key you typed. It was NOT saved; click Save key to "
+                            " Tested the key you typed. It was NOT saved; select Save key to "
                             "keep it."
                             if result.ok
                             else " The key you typed was NOT saved."
@@ -185,15 +217,10 @@ for provider_key in PROVIDER_ORDER:
                 st.session_state["api_clear_inputs"] = [provider_key]
             st.rerun()
 
-        st.markdown(
-            f'<a class="hb-key-get" href="{info.console_url}" target="_blank" '
-            f'rel="noopener noreferrer">Get API Key ↗'
-            f'<span class="hb-key-get-sub"> · opens {info.console_label} in a new tab</span></a>',
-            unsafe_allow_html=True,
-        )
         st.caption(
-            f"Only open key pages from the button above or type the official address "
-            f"({info.console_url}). Never share a key in chat, email or a screenshot."
+            f"Get API Key opens {info.console_label} in a new tab. Only open key pages from "
+            f"that button or type the official address ({info.console_url}). Never share a "
+            "key in chat, email or a screenshot."
         )
 
         with st.expander(f"Step-by-step: how to get your {info.short_name} key"):
@@ -206,7 +233,8 @@ for provider_key in PROVIDER_ORDER:
             st.caption(f"Official docs: {info.docs_url}")
 
         if status.configured:
-            with st.expander("Remove saved key"):
+            # Keyed so the section stays open when the confirmation checkbox reruns.
+            with st.expander("Remove saved key", key=f"remove_key_panel_{provider_key}"):
                 st.caption(
                     f"This deletes your saved {info.name} key from HASHBOT. It does not "
                     "revoke the key at the provider - do that in the provider console too "
@@ -230,15 +258,24 @@ for provider_key in PROVIDER_ORDER:
                     )
                     st.rerun()
 
-st.divider()
-st.info(
-    "**How your key is protected**\n\n"
-    "- Encrypted at rest with Fernet using `HASHBOT_TOKEN_ENCRYPTION_KEY`. The database "
-    "never stores the plain key.\n"
-    "- The full key is never sent back to this page after saving - only the last four "
-    "characters are shown to you as a hint.\n"
-    "- Never shown to the administrator, never written to the activity log, never put in a "
-    "URL or browser storage.\n"
-    "- Used only for your own requests. If your key is missing, HASHBOT stops and tells you "
-    "what to do; it never borrows another account's key."
-)
+
+_provider_block("gemini", primary=True)
+
+with st.expander("Optional AI Provider", expanded=False, key="hb_optional_provider"):
+    st.caption(
+        "Claude is optional and not required for sign-up, sign-in or normal use. Add an "
+        "Anthropic key only if you prefer Claude models or want a second provider."
+    )
+    _provider_block("anthropic")
+
+with st.expander("How your key is protected"):
+    st.markdown(
+        "- Encrypted at rest with Fernet using `HASHBOT_TOKEN_ENCRYPTION_KEY`. The database "
+        "never stores the plain key.\n"
+        "- The full key is never sent back to this page after saving - only the last four "
+        "characters are shown to you as a hint.\n"
+        "- Never shown to the administrator, never written to the activity log, never put "
+        "in a URL or browser storage.\n"
+        "- Used only for your own requests. If your key is missing, HASHBOT stops and tells "
+        "you what to do; it never borrows another account's key."
+    )

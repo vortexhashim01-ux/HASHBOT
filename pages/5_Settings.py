@@ -21,11 +21,11 @@ from hashbot.config.api_registry import BY_KEY
 from hashbot.config.settings import invalidate_settings
 from hashbot.core.timeutil import human_dt, parse_iso
 
-ctx = ui.page("Settings", "⚙️", page_key="settings")
+ctx = ui.page("Settings", ":material/settings:", page_key="settings")
 settings = ctx.settings
 is_admin = ctx.user.is_admin if ctx.user else False
 
-st.title("⚙️ Settings")
+st.title("Settings")
 st.caption(
     "Values saved here override `.env` for this account. Secrets are never stored in the "
     "database: your personal AI keys are encrypted on **My API Configuration**, and the "
@@ -358,20 +358,23 @@ with st.expander("Reset overrides"):
 
 if is_admin:
     with st.expander("Where each value comes from"):
-        rows = []
+        table_rows = []
         for key in sorted(BY_KEY):
             info = BY_KEY[key]
             if info.secret:
-                rows.append({"Variable": key, "Source": ".env only (secret)", "Value": "masked"})
+                table_rows.append([key, ".env only (secret)", "masked"])
             else:
-                rows.append(
-                    {
-                        "Variable": key,
-                        "Source": settings.source(key),
-                        "Value": settings.value(key) or "—",
-                    }
+                table_rows.append(
+                    [key, settings.source(key), settings.value(key) or "—"]
                 )
-        st.dataframe(rows, width="stretch", hide_index=True)
+        ui.responsive_table(
+            [
+                ("Variable", "minmax(0, 1.5fr)"),
+                ("Source", "minmax(0, 1fr)"),
+                ("Value", "minmax(0, 1.2fr)"),
+            ],
+            table_rows,
+        )
 
 # ----------------------------------------------------------------------- notes
 st.divider()

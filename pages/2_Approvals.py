@@ -14,12 +14,12 @@ from hashbot.core.approvals import ApprovalService
 from hashbot.core.timeutil import human_dt, parse_iso
 
 # Every signed-in user sees only their own approval cards (scoped repositories).
-ctx = ui.page("Approvals", "🔐", page_key="approvals")
+ctx = ui.page("Approvals", ":material/verified_user:", page_key="approvals")
 
-st.title("🔐 Approvals")
+st.title("Approvals")
 st.caption(
     "High-risk actions wait here until you approve them. Only your click runs them, "
-    "and the exact details are frozen when the card is created."
+    "and the exact details are frozen when the request was made."
 )
 
 ctx.repos.pending.expire_due()
@@ -30,7 +30,7 @@ tabs = st.tabs(["Pending", "Approved", "Rejected", "Expired", "All"])
 
 
 def _render_action(action, *, actionable: bool) -> None:
-    with st.container(border=True):
+    with st.container(border=True, key=f"approval_{action.id}"):
         when = human_dt(parse_iso(action.created_at), ctx.settings.tz)
         expires = human_dt(parse_iso(action.expires_at), ctx.settings.tz)
         st.markdown(f"**{action.tool}**")
@@ -55,7 +55,10 @@ def _render_action(action, *, actionable: bool) -> None:
                     st.rerun()
             with right:
                 if st.button(
-                    "Reject", key=f"reject_{action.id}", width="stretch"
+                    "Reject",
+                    key=f"reject_{action.id}",
+                    type="secondary",
+                    width="stretch",
                 ):
                     service.reject(action.id)
                     st.info("Rejected. Nothing was changed.")

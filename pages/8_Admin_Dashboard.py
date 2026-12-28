@@ -8,14 +8,15 @@ value, key hint, chats or Google data.
 
 from __future__ import annotations
 
+import html
+
 import streamlit as st
 
 import hashbot.ui as ui
 from hashbot.apis.monitoring import AdminApi
-from hashbot.apis.providers import PROVIDER_ORDER
 from hashbot.core.timeutil import human_dt, parse_iso
 
-ctx = ui.page("Admin Dashboard", "🛡️", page_key="admin-dashboard", admin_only=True)
+ctx = ui.page("Admin Dashboard", ":material/shield:", page_key="admin-dashboard", admin_only=True)
 user = ctx.user
 assert user is not None
 api = AdminApi(ctx.db, ctx.settings, ctx.usage)
@@ -46,33 +47,42 @@ except PermissionError as exc:
     st.error(str(exc))
     st.stop()
 
-st.title("🛡️ Admin Dashboard")
+st.title("Admin Dashboard")
 st.caption(
     "Platform overview for the configured administrator. Usage numbers are HASHBOT's own "
-    "tracked telemetry - never provider billing or provider-side quota data."
+    "tracked telemetry, never provider billing or provider-side quota data."
 )
 
-row1 = st.columns(4)
-row1[0].metric("Accounts", overview["accounts_total"])
-row1[1].metric("Active accounts", overview["accounts_active"])
-row1[2].metric("Administrators", overview["accounts_admins"])
-row1[3].metric("Disabled accounts", overview["accounts_disabled"])
+ui.stat_strip(
+    [
+        ("Accounts", overview["accounts_total"], None),
+        ("Active accounts", overview["accounts_active"], None),
+        ("Administrators", overview["accounts_admins"], None),
+        ("Disabled accounts", overview["accounts_disabled"], None),
+    ]
+)
+ui.stat_strip(
+    [
+        ("Personal keys saved", overview["personal_keys_total"], None),
+        ("Keys connected", overview["keys_connected"], None),
+        ("Keys failed", overview["keys_failed"], None),
+        ("Keys untested", overview["keys_untested"], None),
+    ]
+)
 
 today = overview["today"]
-row2 = st.columns(4)
-row2[0].metric("Personal keys saved", overview["personal_keys_total"])
-row2[1].metric("Keys connected", overview["keys_connected"])
-row2[2].metric("Keys failed / untested", f"{overview['keys_failed']} / {overview['keys_untested']}")
-row2[3].metric("AI requests today", today["ai_requests"])
-
-row3 = st.columns(4)
-row3[0].metric("Successful today", today["successful"])
-row3[1].metric(
-    "Success rate today",
-    f"{today['success_rate'] * 100:.1f}%" if today["success_rate"] is not None else "—",
+rate = (
+    f"{today['success_rate'] * 100:.1f}%" if today["success_rate"] is not None else "—"
 )
-row3[2].metric("Failed today", today["failed"])
-row3[3].metric("Rate-limit blocks today", today["rate_limited"])
+ui.stat_strip(
+    [
+        ("AI requests today", today["ai_requests"], None),
+        ("Successful", today["successful"], None),
+        ("Failed", today["failed"], None),
+        ("Success rate today", rate, None),
+        ("HASHBOT blocks today", today["rate_limited"], "Rate-limit guards"),
+    ]
+)
 
 if overview["last_error"]:
     last = overview["last_error"]
@@ -82,89 +92,117 @@ if overview["last_error"]:
         f"({_when(last['ts'])}): {last['error_message'] or 'no message recorded'}"
     )
 
-st.divider()
+# ----------------------------------------------------------------- providers
 st.subheader("Providers at a glance")
-provider_cols = st.columns(len(PROVIDER_ORDER))
-for column, item in zip(provider_cols, providers):
-    with column:
-        with st.container(border=True, key=f"hb_admin_provider_{item['provider']}"):
-            st.markdown(f"**{item['name']}**{' · selected' if item['selected'] else ''}")
-            st.caption(f"Model: `{item['model']}`")
-            st.markdown(
-                "App-level key: "
-                + ("configured" if item["app_key_configured"] else "not configured")
-                + f" (`{item['app_key_env']}`)"
-            )
-            st.markdown(
-                f"Personal keys: {item['personal_key_count']} "
-                f"({item['keys_connected']} connected, {item['keys_failed']} failed, "
-                f"{item['keys_untested']} untested)"
-            )
-            p_today = item["today"]
-            st.markdown(
-                f"Today: {p_today['ai_requests']} request(s), {p_today['failed']} failed, "
-                f"{p_today['rate_limited']} HASHBOT block(s)"
-            )
-            st.caption(
-                f"Last request: {_when(item['last_request_at'])} · "
-                f"last success: {_when(item['last_ok_at'])}"
-            )
-            if item["last_error"]:
-                st.caption(
-                    f"Last error: {item['last_error']['error_type']} - "
-                    f"{(item['last_error']['error_message'] or '')[:160]}"
-                )
+provider_cards = []
+for item in providers:
+    p_today = item["today"]
+    err = item["last_error"]
+    primary_tag = '<span class="hb-tag">Primary</span>' if item["selected"] else ""
+    state = (
+        '<span class="hb-status hb-status--accent"><span class="hb-dot"></span>Selected</span>'
+        if item["selected"]
+        else '<span class="hb-status"><span class="hb-dot"></span>Not selected</span>'
+    )
+    key_state = "Configured" if item["app_key_configured"] else "Not configured"
+    error_html = (
+        '<p class="hb-pcard-error">Last error ('
+        + html.escape(_when(err["ts"]))
+        + "): "
+        + html.escape(str(err["error_type"] or "provider_error"))
+        + " — "
+        + html.escape(str(err["error_message"] or "no message recorded")[:240])
+        + "</p>"
+        if err
+        else ""
+    )
+    provider_cards.append(
+        '<article class="hb-pcard">'
+        '<div class="hb-pcard-head"><div>'
+        f'<div class="hb-pcard-name">{html.escape(str(item["name"]))} {primary_tag}</div>'
+        f'<span class="hb-mono hb-pcard-model">{html.escape(str(item["model"]))}</span>'
+        f"</div>{state}</div>"
+        '<dl class="hb-pcard-facts">'
+        f"<div><dt>App-level key</dt><dd>{key_state}</dd></div>"
+        "<div><dt>Personal keys</dt><dd>"
+        f'{item["personal_key_count"]} saved ({item["keys_connected"]} connected, '
+        f'{item["keys_failed"]} failed, {item["keys_untested"]} untested)</dd></div>'
+        f'<div><dt>Requests today</dt><dd>{p_today["ai_requests"]}</dd></div>'
+        f'<div><dt>Failed / blocked today</dt><dd>{p_today["failed"]} / {p_today["rate_limited"]}</dd></div>'
+        f'<div><dt>Last request</dt><dd class="hb-mono">{html.escape(_when(item["last_request_at"]))}</dd></div>'
+        f'<div><dt>Last success</dt><dd class="hb-mono">{html.escape(_when(item["last_ok_at"]))}</dd></div>'
+        "</dl>"
+        f"{error_html}"
+        "</article>"
+    )
+st.markdown(
+    '<div class="hb-provider-cards">' + "".join(provider_cards) + "</div>",
+    unsafe_allow_html=True,
+)
 
-st.divider()
-left, right = st.columns([1, 1])
+# ------------------------------------------------------------ health / manage
+left, right = st.columns([1.1, 0.9])
 with left:
     st.subheader("System health")
     worker = health["worker"]
     if worker["healthy"]:
-        st.success(
-            f"Background worker is running (last heartbeat {_when(worker['last_beat'])})."
-        )
+        worker_label, worker_kind = "Background worker running", "ok"
     elif worker["status"] == "never_ran":
-        st.warning("The background worker has not written a heartbeat yet.")
+        worker_label, worker_kind = "Background worker has not written a heartbeat yet", "warn"
     else:
-        st.warning(
-            f"Background worker status: {worker['status'] or 'unknown'} "
-            f"(last heartbeat {_when(worker['last_beat'])})."
+        worker_label, worker_kind = (
+            f"Background worker status: {worker['status'] or 'unknown'}",
+            "warn",
         )
-    if worker.get("detail"):
-        st.caption(worker["detail"][:240])
-    st.markdown(
-        f"Database: {'reachable' if health['database_ok'] else 'NOT reachable'} · "
-        f"Selected provider: **{health['llm_provider']}**"
+    db_label, db_kind = (
+        ("Database reachable", "ok") if health["database_ok"] else ("Database NOT reachable", "err")
     )
-    st.markdown(
-        f"HASHBOT limits per account: **{health['limits'].per_minute}/minute**, "
-        f"**{health['limits'].per_day}/day**"
-    )
-    st.markdown(
-        "App-level `.env` keys: "
-        f"Gemini {'configured' if health['app_keys']['gemini'] else 'missing'}, "
-        f"Claude {'configured' if health['app_keys']['anthropic'] else 'missing'}"
-    )
+    with st.container(key="hb_panel_health"):
+        st.markdown(
+            ui.status_html(worker_label, worker_kind)
+            + f' <span class="hb-mono">· last heartbeat {html.escape(_when(worker["last_beat"]))}</span>',
+            unsafe_allow_html=True,
+        )
+        if worker.get("detail"):
+            st.caption(worker["detail"][:240])
+        st.markdown(
+            ui.status_html(db_label, db_kind)
+            + f' <span class="hb-mono">· checked {html.escape(_when(health["checked_at"]))}</span>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            f"Selected provider: **{html.escape(str(health['llm_provider']))}** · "
+            f"HASHBOT limits per account: **{health['limits'].per_minute}/minute**, "
+            f"**{health['limits'].per_day}/day**"
+        )
+        st.caption(
+            "App-level `.env` keys: Gemini "
+            + ("configured" if health["app_keys"]["gemini"] else "missing")
+            + ", Claude "
+            + ("configured" if health["app_keys"]["anthropic"] else "missing")
+            + ". Values are never displayed."
+        )
+
 with right:
     st.subheader("Manage")
-    buttons = st.columns(2)
-    with buttons[0]:
-        if st.button("API management & monitoring", key="admin_dash_go_api", width="stretch"):
-            _go("pages/11_Admin_API_Management.py")
-        if st.button("Users & accounts", key="admin_dash_go_users", width="stretch"):
-            _go("pages/7_Users.py")
-        if st.button("Environment & APIs", key="admin_dash_go_env", width="stretch"):
-            _go("pages/4_Environment_and_APIs.py")
-    with buttons[1]:
-        if st.button("Settings", key="admin_dash_go_settings", width="stretch"):
-            _go("pages/5_Settings.py")
-        if st.button("Activity log", key="admin_dash_go_audit", width="stretch"):
-            _go("pages/3_Activity_Log.py")
-        if st.button("My API Configuration", key="admin_dash_go_keys", width="stretch"):
-            _go("pages/10_My_API_Configuration.py")
+    with st.container(key="hb_panel_manage"):
+        buttons = st.columns(2)
+        with buttons[0]:
+            if st.button("API management & monitoring", key="admin_dash_go_api", width="stretch"):
+                _go("pages/11_Admin_API_Management.py")
+            if st.button("Users & accounts", key="admin_dash_go_users", width="stretch"):
+                _go("pages/7_Users.py")
+            if st.button("Environment & APIs", key="admin_dash_go_env", width="stretch"):
+                _go("pages/4_Environment_and_APIs.py")
+        with buttons[1]:
+            if st.button("Settings", key="admin_dash_go_settings", width="stretch"):
+                _go("pages/5_Settings.py")
+            if st.button("Activity log", key="admin_dash_go_audit", width="stretch"):
+                _go("pages/3_Activity_Log.py")
+            if st.button("My API Configuration", key="admin_dash_go_keys", width="stretch"):
+                _go("pages/10_My_API_Configuration.py")
 
-st.divider()
+# -------------------------------------------------------------------- events
 st.subheader("Recent security and activity events")
 st.caption(
     "Newest first, across all accounts. Passwords, session tokens, API keys and Google "
@@ -173,17 +211,31 @@ st.caption(
 if not events:
     st.info("No events recorded yet.")
 else:
-    st.dataframe(
-        [
-            {
-                "Time": _when(event["ts"]),
-                "Account": event["user_email"],
-                "Event": event["tool"],
-                "Summary": event["summary"],
-                "Success": "yes" if event["success"] else "no",
-            }
-            for event in events
-        ],
-        width="stretch",
-        hide_index=True,
+    event_rows = []
+    for event in events:
+        success_badge = (
+            '<span class="hb-status hb-status--ok"><span class="hb-dot"></span>yes</span>'
+            if event["success"]
+            else '<span class="hb-status hb-status--err"><span class="hb-dot"></span>no</span>'
+        )
+        event_rows.append(
+            '<div class="hb-rtable-row" role="row">'
+            f'<span class="hb-rtable-cell hb-rtable-cell--mono" role="cell" data-label="Time">{html.escape(_when(event["ts"]))}</span>'
+            f'<span class="hb-rtable-cell" role="cell" data-label="Account">{html.escape(str(event["user_email"] or "—"))}</span>'
+            f'<span class="hb-rtable-cell hb-rtable-cell--strong" role="cell" data-label="Event">{html.escape(str(event["tool"] or "—"))}</span>'
+            f'<span class="hb-rtable-cell" role="cell" data-label="Summary">{html.escape(str(event["summary"] or "—"))}</span>'
+            f'<span class="hb-rtable-cell" role="cell" data-label="Success">{success_badge}</span>'
+            "</div>"
+        )
+    st.markdown(
+        '<div class="hb-rtable" role="table" '
+        'style="--hb-cols: 160px minmax(140px, 1fr) 130px minmax(0, 1.9fr) 76px;">'
+        '<div class="hb-rtable-head" role="row">'
+        '<span role="columnheader">Time</span>'
+        '<span role="columnheader">Account</span>'
+        '<span role="columnheader">Event</span>'
+        '<span role="columnheader">Summary</span>'
+        '<span role="columnheader">Success</span>'
+        "</div>" + "".join(event_rows) + "</div>",
+        unsafe_allow_html=True,
     )

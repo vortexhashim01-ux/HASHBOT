@@ -875,7 +875,9 @@ def test_corrupt_personal_key_blocks_that_user_instead_of_using_another_key(sett
 # ------------------------------------------------------------- admin API
 @pytest.fixture
 def monitored(settings_factory):
-    settings = admin_settings(settings_factory, gemini_api_key="env-gemini-secret")
+    settings = admin_settings(
+        settings_factory, gemini_api_key="env-gemini-secret", anthropic_api_key=""
+    )
     admin = make_admin(settings)
     alice = make_user(settings, "alice@example.com")
     bob = make_user(settings, "bob@example.com")
@@ -967,8 +969,8 @@ def test_admin_api_rejects_users_stale_admins_anonymous_and_forged_actors(monito
         for actor in (monitored.alice, monitored.bob, None):
             with pytest.raises(PermissionError):
                 call(actor)
-        # Forged admin object claiming the admin id while the DB row is a USER.
-        forged = SimpleNamespace(id=monitored.admin.id, role=ADMIN, is_admin=True)
+        # Forged admin object for a real USER row is rejected against the database.
+        forged = SimpleNamespace(id=monitored.alice.id, role=ADMIN, is_admin=True)
         with pytest.raises(PermissionError):
             api.overview(forged)
 
@@ -1064,8 +1066,11 @@ def test_usage_analytics_and_recent_requests_filter_and_map_accounts(monitored) 
     assert sources["connection_test"]["ai_requests"] == 0
     assert sum(row["ai_requests"] for row in analytics["by_day"]) == 3
     by_user = {row["user_email"]: row for row in analytics["by_user"]}
-    assert by_user["alice@example.com"]["ai_requests"] == 1
+    # Alice: one successful chat + one failed chat (the failed connection test is separate).
+    assert by_user["alice@example.com"]["ai_requests"] == 2
+    assert by_user["alice@example.com"]["successful"] == 1
     assert by_user["alice@example.com"]["failed"] == 1
+    assert by_user["alice@example.com"]["connection_tests"] == 1
     assert by_user["bob@example.com"]["ai_requests"] == 1
     assert by_user["bob@example.com"]["rate_limited"] == 1
 
@@ -1123,7 +1128,8 @@ def test_user_usage_lists_accounts_and_key_status_without_hints(monitored) -> No
     assert alice["role"] == USER
     assert alice["keys"]["gemini"] == {"configured": True, "status": "untested"}
     assert alice["keys"]["anthropic"] == {"configured": False, "status": "none"}
-    assert alice["ai_requests"] == 1
+    assert alice["ai_requests"] == 2
+    assert alice["successful"] == 1
     assert alice["failed"] == 1
     assert alice["connection_tests"] == 1
     bob = by_email["bob@example.com"]

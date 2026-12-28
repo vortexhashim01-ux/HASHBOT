@@ -93,7 +93,8 @@ with guests.
 ### Unattended jobs
 
 The scheduler worker is **not** an agent. It cannot call tools at all. It builds
-the briefing text in code and can send exactly two kinds of email:
+the briefing text in code (so the daily briefing needs no AI key) and can send
+exactly two kinds of unprompted email:
 
 * the daily briefing,
 * a due reminder.
@@ -101,8 +102,16 @@ the briefing text in code and can send exactly two kinds of email:
 Both go only to your own address (from the Gmail profile, or
 `MY_EMAIL_ADDRESS`). There is no setting that lets a job email anyone else.
 
-The `start.bat` / `start.sh` launcher starts the worker in the background for
-you; see [WORKER_AUTOSTART.md](WORKER_AUTOSTART.md) for running it on its own.
+When inbox reading is enabled (`ENABLE_GMAIL_READ=true`), the worker also runs
+the reply checker per account. That path may call the model through
+`ctx.llm(source="reply")` - the account's **own** key (or the admin's own /
+app-level fallback), wrapped in `GuardedLLMClient` so HASHBOT's rate limits and
+`api_usage` telemetry apply. Routine replies can be sent automatically; every
+other reply becomes an approval card.
+
+The `START_HASHBOT.bat`, `run.bat`, `start.bat` and `start.sh` launchers start
+the worker together with the web app for you; see
+[WORKER_AUTOSTART.md](WORKER_AUTOSTART.md) for running it on its own.
 
 ### Email safety
 
@@ -141,6 +150,12 @@ conversation and injected into later requests.
 * `MAX_TOOL_ITERATIONS` caps tool rounds per message.
 * `DAILY_MESSAGE_CAP` counts user messages per local day and refuses to call the
   LLM past it, with a friendly message.
+* `LLM_REQUESTS_PER_MINUTE` (default 20) and `LLM_DAILY_REQUEST_LIMIT` (default
+  200) are HASHBOT-enforced per-account limits checked by `GuardedLLMClient`
+  before every model call, read fresh from the `settings` table so an admin's
+  change applies on the next request in both the web app and the worker.
+  Connection tests (`source='connection_test'`) and HASHBOT-blocked attempts
+  (`status='rate_limited'`) never count towards them.
 * Tool results are truncated before being sent back.
 
 ### The database
@@ -148,34 +163,56 @@ conversation and injected into later requests.
 `hashbot.db` uses SQLite with **WAL mode** and a 5-second busy timeout, because
 the Streamlit app and the worker are two processes sharing one file.
 
-Tables: `users`, `user_sessions`, `oauth_tokens`, `oauth_states`,
-`login_attempts`, `user_settings`, `conversations`, `messages`, `settings`,
-`audit_log`, `pending_actions`, `known_recipients`, `reminders`, `notes`,
-`worker_heartbeat`, `usage_daily`, `sent_emails`, `email_replies`.
+Tables: `users`, `user_credentials`, `user_sessions`, `oauth_tokens`,
+`oauth_states`, `login_attempts`, `user_settings`, `conversations`, `messages`,
+`settings`, `audit_log`, `pending_actions`, `known_recipients`, `reminders`,
+`notes`, `worker_heartbeat`, `usage_daily`, `sent_emails`, `email_replies`,
+`api_credentials`, `api_usage`.
 
 Every user-owned table stores a `user_id`; repositories filter on it for every
 read and write. The global `settings` table remains admin-only. On first admin
 login, pre-upgrade rows (`user_id = ''`) are adopted by the admin account.
 
+Sensitive columns:
+
+* `user_credentials.password_hash` - Argon2id hash for email+password accounts
+  (Google-only accounts have no row).
+* `oauth_tokens` - Fernet-encrypted Google tokens, one row per account.
+* `api_credentials` - one row per `(user_id, provider)` with the Fernet
+  ciphertext of the owner's personal Gemini/Anthropic key, a last-four hint and
+  the connection-test status. The plaintext key is never stored, logged or
+  returned to the browser.
+* `api_usage` - HASHBOT's own request telemetry (provider, model, source,
+  credential source, status `ok`/`error`/`rate_limited`/`cancelled`, latency,
+  tokens returned by the provider, redacted error). It contains no prompts and
+  no API keys.
+
+The schema is created and migrated in place by idempotent code in
+`hashbot/db/schema.py` (`init_db()`); there is no separate migration command.
 Delete `hashbot.db` to start completely fresh (this also removes accounts,
-approvals, notes and history).
+approvals, personal keys, usage and history).
 
 ## Pages
 
-Navigation is built from the signed-in account's role. A USER never sees the
-admin-only entries, and each of those page scripts independently refuses a USER
-through `ui.page(..., admin_only=True)` - hiding a link is never the only defence.
+Navigation is built from the single policy in `hashbot/auth/policy.py`
+(`ADMIN_PAGES`, `USER_PAGES`, `DEFAULT_PAGES`) and every page repeats the check
+through `ui.page(...)` -> `require_page(role, page_key)`. Hiding a link is never
+the only defence; opening a forbidden page URL directly raises an access error.
 
-| Page | Role | What it does |
-|---|---|---|
-| **Chat** | ADMIN, USER | Streaming replies, markdown, conversation list (new/rename/delete), inline approval cards, reminder list |
-| **Tasks** | ADMIN | Read-only table of the signed-in admin's sheet with status, priority, due-date and text filters |
-| **Approvals** | ADMIN, USER | Pending, approved, rejected and expired actions for that account; Approve/Reject buttons |
-| **Activity Log** | ADMIN | Tool calls and security events across accounts, with time, user, tool, arguments summary, result, success and duration; can be cleared |
-| **Environment & APIs** | ADMIN | Status badges, value source, masked secrets, summary line, grouped by feature, impact, per-service tests, Google account panel, `.env` template |
-| **Settings** | ADMIN, USER | Admin: application-wide model/scheduler values plus the shared Google Sheet/Calendar targets and personal preferences. User: only their own timezone, hours, email, inbox access and reply preferences — never the LLM, API keys or shared Google integration values |
-| **Replies** | ADMIN, USER | Replies to that account's own sent email, what HASHBOT decided, and what it held |
-| **Users** | ADMIN | Accounts, role, status, Google connection, session counts; disable/re-enable and revoke sessions. Never shows passwords or OAuth tokens |
+| Page | ADMIN | USER | What it does |
+|---|:---:|:---:|---|
+| **Admin Dashboard** | default | - | Accounts, personal-key status counts, today's HASHBOT telemetry, providers, worker/database health, recent events |
+| **Dashboard** | - | default | The user's own key status, own usage today, own pending approvals, own Google connection, own recent requests |
+| **Chat** | yes | yes | Streaming replies, markdown, conversation list (new/rename/delete), inline approval cards, reminder list. Uses the account's own key (admin may fall back to `.env`) through `GuardedLLMClient` |
+| **Tasks** | yes | yes | Read-only table of the task sheet through the account's own Google connection, with status, priority, due-date and text filters |
+| **Approvals** | yes | yes | Pending, approved, rejected and expired actions for that account; Approve/Reject buttons |
+| **Replies** | yes | yes | Replies to that account's own sent email, what HASHBOT decided, and what it held. Automatic replies use the account's own key |
+| **My API Configuration** | yes | yes | Save/update/test/remove that account's own Gemini and Anthropic keys, with connection status, official key links and beginner guide |
+| **Settings** | yes | yes | Admin: application-wide model/scheduler/rate-limit values plus shared Google Sheet/Calendar targets and personal preferences. User: only their own timezone, hours, email, inbox access and reply preferences - never the LLM, API keys or shared Google values |
+| **Activity Log** | yes | - | Tool calls and security events across accounts with time, user, tool, arguments summary, result, success and duration |
+| **Environment & APIs** | yes | - | Status badges, value source, masked secrets, grouped by feature, impact, per-service tests, Google account panel, `.env` template |
+| **Users** | yes | - | Accounts, role, status, Google connection, session counts; disable/re-enable, revoke sessions and (for non-admin accounts) permanent removal with all user-scoped data |
+| **Admin API Management** | yes | - | Provider/app-key status, connection status, HASHBOT usage analytics, request/error explorer, per-account usage, HASHBOT rate-limit settings, system health, recent events. Backed by `AdminApi`, which re-checks ADMIN in the database on every call |
 
 Status badges on **Environment & APIs**:
 
@@ -185,9 +222,11 @@ Status badges on **Environment & APIs**:
 * 🔵 **Using default**
 
 Value source is one of **Settings page**, **.env**, or **built-in default**.
-Precedence is exactly that order. Secrets are never stored in SQLite and are
-never shown in full (only a prefix and the last four characters, or just
-`Filled` for short values).
+Precedence is exactly that order. Full secrets are never shown - only a masked
+form built from a prefix and the last four characters, or just `Filled` for
+short values. Application secrets (`.env` keys, admin credentials, the
+encryption key) are never written to SQLite by the app; per-account secrets
+(Google tokens and personal AI keys) are stored only as Fernet ciphertext.
 
 ## Adding a new tool
 
@@ -234,8 +273,11 @@ tasks.
 
 * Anything you type and anything a tool reads (tasks, calendar events, email
   text) is sent to your selected LLM provider (**Google Gemini** by default, or
-  Anthropic if you switch) to produce an answer. That is how the assistant
-  works; it is not optional for chat.
+  Anthropic if you switch) to produce an answer, using **that account's own API
+  key** (or, for the administrator only, the app-level `.env` key as fallback).
+  That is how the assistant works; it is not optional for chat. A USER with no
+  personal key cannot call the model - HASHBOT never borrows another account's
+  key or the app-level key for a USER.
 * On the Gemini **free tier**, Google states that it may use your content to
   improve its products. If that matters to you, use a paid Gemini tier or the
   Anthropic provider.
@@ -245,33 +287,61 @@ tasks.
 * With it on, email text you search or read is sent to the selected provider.
   Email is untrusted data, and hostile email text is treated as data, never
   instructions, but it is still sent to the provider.
-* Conversations, messages, pending approvals, notes, reminders, audit entries
-  and known recipients are stored **locally** in `hashbot.db`, tagged with the
-  owning account and readable only through that account's session.
-* Secrets are only in `.env` and `credentials.json`. Google OAuth tokens are
-  additionally encrypted in `oauth_tokens`; they are never written to the audit
-  log or shown in the UI. The audit log is scrubbed before writing.
-* Nothing is sent anywhere else. There is no analytics or telemetry (Streamlit's
-  usage stats are disabled in `.streamlit/config.toml`).
+* Conversations, messages, pending approvals, notes, reminders, usage records,
+  audit entries and known recipients are stored **locally** in `hashbot.db`,
+  tagged with the owning account and readable only through that account's
+  session. Admin views see account metadata, key *status*, HASHBOT request
+  telemetry and scrubbed audit summaries - not another account's content.
+* Application secrets live only in `.env`, `credentials.json` and the optional
+  `.hashbot_token_key` file. Per-account secrets stored in SQLite are encrypted
+  with Fernet before write: Google OAuth tokens in `oauth_tokens`, personal AI
+  provider keys in `api_credentials`. They are never written to the audit log,
+  `api_usage` error text, URLs or browser storage; only a key's owner sees its
+  last-four hint. Error text is redacted before storage and the audit log is
+  scrubbed before writing.
+* When a connection test or model call happens, the request goes to that
+  account's chosen AI provider; HASHBOT itself sends nothing to any other
+  service. There is no analytics or telemetry (Streamlit's usage stats are
+  disabled in `.streamlit/config.toml`).
 
 ## Security notes and deployment
 
 * **Recommended: run locally on your own machine.** HASHBOT has access to your
   Gmail and calendar; a public bot with that access is high risk.
 * The app binds to `localhost` by default.
-* Accounts are the primary gate. The administrator is the single email in
-  `HASHBOT_ADMIN_EMAIL` with an Argon2id password hash; everyone else signs in
-  with Google and receives the USER role. Google sign-in can never grant ADMIN.
+* Accounts are the primary gate. Exactly one account can hold ADMIN: the email
+  in `HASHBOT_ADMIN_EMAIL`, created or promoted only after a successful admin
+  password sign-in (Argon2id hash in `HASHBOT_ADMIN_PASSWORD_HASH`, or the
+  discouraged plaintext fallback). Any other `ADMIN` row is demoted on that
+  login and the admin row cannot be disabled or removed.
+* Everyone else is a USER: self-service email + password registration (Argon2id
+  hashes in `user_credentials`, 12+ characters) or **Continue with Google** when
+  Google OAuth is configured. Registration always creates USER and cannot be
+  asked to create ADMIN; duplicate and admin emails get the same generic
+  message. Google sign-in always creates/returns USER and refuses the configured
+  admin email, email+password accounts and non-USER rows.
+* The sign-in screen is one unified card with **Sign in** / **Create account**
+  tabs and a Google button. Failures use one generic message that never reveals
+  whether an email exists or is the administrator. There is no password-reset
+  email flow and no "remember me" cookie.
 * Sessions are server-side, database-backed and expire after
   `HASHBOT_SESSION_HOURS`. Logout revokes the row; the admin can revoke all
   sessions for any account and disable it. Streamlit XSRF protection is enabled;
   OAuth uses single-use state, PKCE and a nonce.
-* Admin login is rate-limited (5 failures per email in 15 minutes, a higher
-  per-IP threshold). Failed attempts are stored as hashes, not addresses.
+* Sign-in and registration are rate-limited (failed sign-ins are counted per
+  email and per IP; limits are stored as hashes, not addresses).
 * Every content query is scoped by the session's `user_id`. The role is always
-  re-read from the database; the frontend never supplies it.
-* Google tokens are encrypted with Fernet before storage and never appear in
-  logs, pages or audit summaries.
+  re-read from the database on every rerun and inside `AdminApi`; the frontend
+  never supplies it and local storage/request manipulation cannot change it.
+* Google tokens and personal AI provider keys are encrypted with Fernet before
+  storage and never appear in logs, pages or audit summaries. Only the owner of
+  a personal key sees its last-four hint; admin screens show only
+  configured/status. `api_usage` redacts key-shaped strings from stored error
+  text.
+* `GuardedLLMClient` wraps every model call (chat and automatic replies) with
+  HASHBOT's own per-account limits and telemetry. Provider-side quotas, billing
+  and spend are not exposed by the provider APIs and are shown as
+  **"Not available"** - never estimated.
 * `HASHBOT_ACCESS_PASSWORD` is an **optional extra** shared lock; it is not a
   substitute for accounts. If you expose HASHBOT to a network, use HTTPS (Caddy
   or nginx), set `HASHBOT_PUBLIC_URL` to the HTTPS URL, and keep the app behind
@@ -286,23 +356,35 @@ tasks.
   HASHBOT uses normal `st.markdown` for that content.
 
 See **[MULTIUSER_SETUP.md](../MULTIUSER_SETUP.md)** for the full threat model,
-environment variables, Google Cloud redirect URIs and the migration/rollback
-procedure.
+environment variables, Google Cloud redirect URIs, personal key rules and the
+migration/rollback procedure.
 
 ## Known limitations
 
-* Each account is separate. There is no cross-account task view in the admin
-  dashboard; the admin sees account metadata and scrubbed activity summaries,
-  not another user's chats, notes, sheets or email. Admin and user sessions use
-  the same code path, so an admin who wants to use Google tools connects their
-  own Google account like everyone else.
-* Two providers are implemented: **Google Gemini** (default, free tier) and
-  Anthropic/Claude (optional). `LLMClient` is a small interface, so a third
-  provider can be added without touching the orchestrator.
+* Each account is separate. There is no cross-account content view: the admin
+  sees account metadata, personal-key *status*, HASHBOT usage telemetry and
+  scrubbed audit summaries - never another user's chats, notes, sheets, email,
+  Google tokens or personal keys/hints. The admin connects their own Google
+  account for Google tools like everyone else.
+* Provider-side quotas, RPM/RPD/TPM limits, billing, spend and
+  provider-reported history are not exposed by the AI provider APIs, so the
+  admin monitoring pages show **"Not available"** for them. HASHBOT tracks only
+  its own request telemetry (`api_usage`) and its own rate limits.
+* Only two providers are implemented: **Google Gemini** (default, free tier) and
+  Anthropic/Claude (optional). Personal API key cards exist only for these two;
+  `LLMClient` is a small interface, so a third provider can be added without
+  touching the orchestrator.
+* Local single-machine app: SQLite and localhost. No MFA, SSO, password-reset
+  email or external secrets manager. If you forget a password, the admin removes
+  the account and it is recreated.
+* Google sign-in requires your own OAuth client (`credentials.json`). Without
+  it the Google button shows as unavailable; email + password accounts still
+  work.
 * Tasks live in Google Sheets. There is a 5-second read cache, not an offline
-  database; without Google the task tools disappear.
-* The worker is a separate process. Reminders and briefings only happen while
-  it runs. A stale heartbeat is shown on Environment & APIs.
+  database; without Google the task tools are not available.
+* The worker is a separate process. Reminders, briefings and automatic reply
+  checks only happen while it runs. A stale heartbeat is shown on Environment &
+  APIs and Admin API Management.
 * `schedule_task` searches at most 7 days ahead when no explicit time is given.
 * All-day calendar events are approximated as the whole local day. Recurring
   events are expanded by Google (`singleEvents=True`).

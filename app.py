@@ -36,29 +36,53 @@ class PageDef:
     icon: str
 
 
+#: One icon family across the whole product: Material Symbols, outlined style.
 PAGES: dict[str, PageDef] = {
     "admin-dashboard": PageDef(
-        "admin-dashboard", "pages/8_Admin_Dashboard.py", "Admin Dashboard", "🛡️"
+        "admin-dashboard",
+        "pages/8_Admin_Dashboard.py",
+        "Admin Dashboard",
+        ":material/shield:",
     ),
-    "dashboard": PageDef("dashboard", "pages/9_My_Dashboard.py", "Dashboard", "🏠"),
-    "chat": PageDef("chat", "pages/0_Chat.py", "Chat", "💬"),
-    "tasks": PageDef("tasks", "pages/1_Tasks.py", "Tasks", "✅"),
-    "approvals": PageDef("approvals", "pages/2_Approvals.py", "Approvals", "🔐"),
-    "replies": PageDef("replies", "pages/6_Replies.py", "Replies", "📨"),
+    "dashboard": PageDef(
+        "dashboard", "pages/9_My_Dashboard.py", "Dashboard", ":material/home:"
+    ),
+    "chat": PageDef("chat", "pages/0_Chat.py", "Chat", ":material/chat:"),
+    "tasks": PageDef("tasks", "pages/1_Tasks.py", "Tasks", ":material/task_alt:"),
+    "approvals": PageDef(
+        "approvals", "pages/2_Approvals.py", "Approvals", ":material/verified_user:"
+    ),
+    "replies": PageDef(
+        "replies", "pages/6_Replies.py", "Replies", ":material/mark_email_read:"
+    ),
     "activity-log": PageDef(
-        "activity-log", "pages/3_Activity_Log.py", "Activity Log", "📜"
+        "activity-log",
+        "pages/3_Activity_Log.py",
+        "Activity Log",
+        ":material/history:",
     ),
     "admin-api": PageDef(
-        "admin-api", "pages/11_Admin_API_Management.py", "Admin API Management", "📊"
+        "admin-api",
+        "pages/11_Admin_API_Management.py",
+        "Admin API Management",
+        ":material/monitoring:",
     ),
     "api-keys": PageDef(
-        "api-keys", "pages/10_My_API_Configuration.py", "My API Configuration", "🔑"
+        "api-keys",
+        "pages/10_My_API_Configuration.py",
+        "My API Configuration",
+        ":material/key:",
     ),
     "environment": PageDef(
-        "environment", "pages/4_Environment_and_APIs.py", "Environment & APIs", "🧩"
+        "environment",
+        "pages/4_Environment_and_APIs.py",
+        "Environment & APIs",
+        ":material/extension:",
     ),
-    "settings": PageDef("settings", "pages/5_Settings.py", "Settings", "⚙️"),
-    "users": PageDef("users", "pages/7_Users.py", "Users", "👥"),
+    "settings": PageDef(
+        "settings", "pages/5_Settings.py", "Settings", ":material/settings:"
+    ),
+    "users": PageDef("users", "pages/7_Users.py", "Users", ":material/group:"),
 }
 
 #: Order of the sidebar groups inside one role (only allowed pages are added).

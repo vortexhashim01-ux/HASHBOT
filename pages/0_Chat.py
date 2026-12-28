@@ -22,7 +22,7 @@ from hashbot.core.history import visible_text
 from hashbot.core.orchestrator import Orchestrator
 from hashbot.llm.client import LLMError
 
-ctx = ui.page("Chat", "💬", page_key="chat")
+ctx = ui.page("Chat", ":material/chat:", page_key="chat")
 settings = ctx.settings
 
 
@@ -158,7 +158,7 @@ def _render_approvals(ctx: ui.AppContext, conversation_id: str) -> None:
     if not actions:
         return
 
-    st.markdown("### Waiting for your approval")
+    st.subheader("Waiting for your approval")
     st.caption("Nothing below has run yet. Approving is the only way it can run.")
     service = ApprovalService(ctx.repos, ctx.build_registry(), ctx.settings)
 
@@ -256,10 +256,10 @@ conversation_id = _ensure_conversation(ctx)
 _sidebar(ctx, conversation_id)
 
 caption = (
-    "Chat with the hashbot. Connect your own Google account on Settings to switch on "
-    "Tasks, Calendar and Email tools."
+    "Ask HASHBOT about your tasks, calendar, inbox or notes. Connect your own Google "
+    "account in Settings to switch on Tasks, Calendar and Email tools."
 )
-st.title("HASHBOT")
+st.title("Chat")
 st.caption(caption)
 ui.mark_chat_page()
 credential = ctx.credential_info()
